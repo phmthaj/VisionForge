@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+*.egg-info/
+.pytest_cache/
+
+datasets/
+artifacts/
+checkpoints/
+runs/
+
+.env
+.env.*
+*.pt
+*.pth
+.codex/config.toml
