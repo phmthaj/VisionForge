@@ -1,27 +1,27 @@
 # VisionForge
 
-VisionForge là nền tảng computer vision đang phát triển cho các thử nghiệm object detection có kiểm soát. Dự án bao gồm xử lý dataset, YOLO và RT-DETR, đánh giá, gap analysis, data mining, refinement có người kiểm duyệt, quản lý experiment và workflow DEFT.
+VisionForge is a work-in-progress computer vision platform for controlled object detection experiments. It includes dataset services, YOLO and RT-DETR adapters, evaluation, gap analysis, data mining, human-reviewed refinement, experiment management, and a DEFT workflow.
 
-## 1. Chuẩn bị môi trường
+## 1. Set up the environment
 
-Hướng dẫn dưới đây dùng Linux hoặc WSL, Python 3.11 và Codex CLI đã cài đặt, đăng nhập. Job chạy nền hiện hướng tới Linux/WSL. Chạy các lệnh tại thư mục dự án:
+The instructions below use Linux or WSL, Python 3.11, and an installed and authenticated Codex CLI. Background jobs currently target Linux/WSL. Run commands from the project directory:
 
 ```bash
-cd /duong-dan/toi/VisionForge
+cd /path/to/VisionForge
 python -m pip install -e '.[agent,detection,mining]'
 ```
 
-Dùng môi trường Python riêng và cài bản PyTorch phù hợp GPU/CUDA của máy nếu muốn train bằng GPU. Lệnh sau giúp kiểm tra GPU mà PyTorch nhận được:
+Use a separate Python environment and install a PyTorch build compatible with your GPU and CUDA version if you want to train on a GPU. Check whether PyTorch can see your GPU:
 
 ```bash
 python -c 'import torch; print("CUDA:", torch.cuda.is_available()); print("GPUs:", torch.cuda.device_count())'
 ```
 
-Lần đầu chạy có thể cần tải model weights. Dataset, checkpoints và artifacts không nằm trong repository; cần đủ dung lượng đĩa để lưu dataset được export và kết quả training.
+Model weights may need to be downloaded on first use. Datasets, checkpoints, and generated artifacts are not included in the repository. Make sure you have enough disk space for exported datasets and training results.
 
-## 2. Đặt dataset ở đâu?
+## 2. Prepare a dataset
 
-Có thể đặt dataset ở bất kỳ đường dẫn nào mà máy chạy MCP đọc được. Để dễ bắt đầu, tạo `datasets/my_dataset/` trong dự án. Ví dụ dataset YOLO:
+You can place your dataset anywhere the machine running the MCP server can read it. To get started, create `datasets/my_dataset/` in the project. Example YOLO dataset:
 
 ```text
 datasets/my_dataset/
@@ -40,9 +40,9 @@ datasets/my_dataset/
         └── image003.txt
 ```
 
-Mỗi ảnh cần file `.txt` cùng tên. Mỗi dòng là `class_id x_center y_center width height`, với tọa độ và kích thước chuẩn hóa trong khoảng 0–1. Class ID bắt đầu từ 0 và phải khớp với `names`. Ảnh đã được xác nhận không có vật thể cần file nhãn rỗng; mặc định loader báo lỗi nếu thiếu file nhãn. Không tự coi ảnh chưa được gán nhãn là ảnh background.
+Each image needs a matching `.txt` file. Each line is `class_id x_center y_center width height`, with coordinates and dimensions normalized to the range 0–1. Class IDs start at 0 and must match `names`. An image confirmed to contain no objects needs an empty label file; the loader reports missing label files as errors by default. Do not assume an unlabeled image is a background image.
 
-Ví dụ `datasets/my_dataset/data.yaml`:
+Example `datasets/my_dataset/data.yaml`:
 
 ```yaml
 format: yolo
@@ -55,9 +55,9 @@ names:
   1: car
 ```
 
-`format: yolo` là trường VisionForge cần để chọn loader. `path: .` trỏ tới thư mục chứa `data.yaml`; các đường dẫn `train` và `val` tính từ dataset root. Workflow yêu cầu cả hai tập `train` và `val`. Hãy chia hai tập độc lập trước khi train. Với WSL, dùng đường dẫn Linux như `/mnt/c/Users/.../datasets/my_dataset/data.yaml` trong prompt, không dùng đường dẫn Windows `C:\\...`.
+VisionForge requires `format: yolo` to select the loader. `path: .` points to the directory containing `data.yaml`; `train` and `val` are relative to the dataset root. The workflow requires both `train` and `val` splits. Create independent splits before training. On WSL, use Linux paths such as `/mnt/c/Users/.../datasets/my_dataset/data.yaml` in prompts, rather than Windows paths such as `C:\Users\...`.
 
-Có thể kiểm tra loader trước khi mở Codex:
+You can check the loader and dataset before opening Codex:
 
 ```bash
 python - <<'PY'
@@ -70,11 +70,11 @@ print('Validation:', validate_dataset(dataset).to_summary())
 PY
 ```
 
-VisionForge có các loader cho định dạng khác; ví dụ cấu hình nằm trong `examples/demo_all_loaders.py`. Nếu đã có canonical dataset JSON của VisionForge, workflow cũng có thể nhận đường dẫn JSON đó. Không dùng trực tiếp COCO JSON thông thường như canonical JSON. Khi chạy baseline, không cần candidate pool.
+VisionForge also has loaders for other formats; see `examples/demo_all_loaders.py` for configuration examples. If you already have a VisionForge canonical dataset JSON, the workflow can accept its path. Do not pass an ordinary COCO JSON file directly as canonical JSON. A candidate pool is not required for a baseline run.
 
-## 3. Kết nối Codex CLI với VisionForge
+## 3. Connect Codex CLI to VisionForge
 
-Từ thư mục gốc dự án, trong môi trường Python đã cài dependencies:
+From the project root, using the Python environment with dependencies installed:
 
 ```bash
 codex mcp add visionforge -- bash "$(pwd)/.codex/run-visionforge-mcp.sh"
@@ -82,48 +82,48 @@ codex mcp get visionforge
 codex
 ```
 
-Lệnh đầu chỉ cần chạy một lần cho cấu hình Codex; nếu di chuyển dự án, cập nhật lại đường dẫn MCP. Trong Codex, kiểm tra `/mcp` để xác nhận server `visionforge` đã kết nối. Mở Codex từ thư mục dự án để dùng skill [.agents/skills/visionforge-detection/SKILL.md](.agents/skills/visionforge-detection/SKILL.md). Nếu vừa thay đổi code MCP, khởi động lại Codex để nạp server mới.
+The first command only needs to be run once for your Codex configuration; update the MCP path if you move the project. In Codex, check `/mcp` to confirm that the `visionforge` server is connected. Start Codex from the project directory to use the [.agents/skills/visionforge-detection/SKILL.md](.agents/skills/visionforge-detection/SKILL.md) skill. If you change MCP server code, restart Codex to load it.
 
-Script MCP dùng Python hiện tại nếu có dependencies; nếu không, nó thử môi trường micromamba tên `visionforge`. Nếu server không khởi động, kiểm tra đúng môi trường và chạy lại lệnh cài đặt ở bước 1. Nếu Codex báo model không được tài khoản hỗ trợ, chọn model có sẵn cho tài khoản trong Codex rồi thử lại; đây là cấu hình Codex, không phải lỗi dataset.
+The MCP script uses the current Python environment if it has the dependencies; otherwise, it tries a micromamba environment named `visionforge`. If the server does not start, check your environment and repeat the installation in step 1. If Codex reports that a model is unavailable to your account, select an available model in Codex and try again; this is a Codex configuration issue, not a dataset error.
 
-## 4. Prompt mẫu: chạy baseline
+## 4. Example prompt: run a baseline
 
-Thay đường dẫn dataset bằng đường dẫn thực tế, sau đó dán vào Codex:
+Replace the dataset path with your actual path, then paste this into Codex:
 
 ```text
-Dùng $visionforge-detection và VisionForge MCP để chạy thử object detection:
-- Dataset: /duong-dan/toi/VisionForge/datasets/my_dataset/data.yaml
-- Model: yolo11n, họ yolo.
+Use $visionforge-detection and VisionForge MCP to run an object detection smoke test:
+- Dataset: /path/to/VisionForge/datasets/my_dataset/data.yaml
+- Model: yolo11n, family yolo.
 - KPI: map50 >= 0.70.
-- Chỉ chạy baseline 1 epoch; max_rounds = 0 và max_epochs_per_round = 1.
-- Dùng GPU cuda:0 nếu có; nếu không có GPU hãy báo tôi trước khi train.
-- Tạo workflow, gửi run_until_blocked bằng submit_job để chạy nền.
-- Trả về workflow_id và job_id, không polling liên tục.
-- Khi job kết thúc, báo KPI chính thức, trạng thái và checkpoint nếu có.
+- Run only a 1-epoch baseline; set max_rounds = 0 and max_epochs_per_round = 1.
+- Use GPU cuda:0 if available; if there is no GPU, tell me before training.
+- Create the workflow and submit run_until_blocked as a background job using submit_job.
+- Return the workflow_id and job_id without polling continuously.
+- When the job finishes, report the official KPI, status, and checkpoint if available.
 ```
 
-Ví dụ trên chỉ là smoke test, không đảm bảo đạt KPI. Có thể yêu cầu họ `rtdetr` với model đã đăng ký, nhưng RT-DETR vẫn cần được kiểm thử training thực tế trên môi trường của bạn. Sau khi có ID, có thể hỏi tiếp trong Codex:
+This is a smoke test and does not guarantee that the KPI will be met. You can request the `rtdetr` family with a registered model, but RT-DETR training still needs real-world verification in your environment. Once you have the IDs, you can ask Codex:
 
 ```text
-Kiểm tra trạng thái và log gần nhất của job JOB_ID thuộc workflow WORKFLOW_ID.
-Nếu đã xong, cho tôi KPI chính thức, checkpoint và lý do dừng.
+Check the status and recent logs for job JOB_ID in workflow WORKFLOW_ID.
+If it has finished, report the official KPI, checkpoint, and reason it stopped.
 ```
 
-## 5. Theo dõi tiến độ
+## 5. Monitor progress
 
-Mở terminal thứ hai tại thư mục dự án, dùng cùng môi trường Python và thay ID:
+Open a second terminal in the project directory, activate the same Python environment, and replace the ID:
 
 ```bash
 PYTHONNOUSERSITE=1 python -m visionforge.agent.monitor --workflow WORKFLOW_ID
 ```
 
-Thêm `--job JOB_ID` để theo dõi một job cụ thể hoặc `--once` để xem một lần. Nhấn `Ctrl+C` chỉ dừng monitor, không dừng job. Monitor hiển thị sự kiện workflow, log job và các tool call qua VisionForge MCP; không hiển thị suy luận nội bộ của LLM hay tool ngoài MCP này. Telemetry không lưu nguyên văn tham số và kết quả tool; sự kiện từ trước khi có telemetry không thể khôi phục.
+Add `--job JOB_ID` to follow a specific job, or `--once` for a single snapshot. Pressing `Ctrl+C` stops the monitor, not the job. The monitor shows workflow events, job logs, and VisionForge MCP tool calls; it does not show the LLM's internal reasoning or calls to other tools. Telemetry does not store raw tool arguments or responses. Events from before telemetry was added cannot be recovered.
 
-Theo mặc định, trạng thái lưu tại `artifacts/visionforge.db`; dataset export, checkpoints và reports nằm dưới `artifacts/`. Các thư mục này không được commit lên GitHub. Nếu dùng biến `VISIONFORGE_DB` để đổi database của MCP, truyền cùng đường dẫn cho monitor bằng `--database /duong-dan/visionforge.db`.
+By default, state is stored in `artifacts/visionforge.db`; exported datasets, checkpoints, and reports are stored under `artifacts/`. These files are not committed to GitHub. If you change the MCP database with the `VISIONFORGE_DB` environment variable, pass the same path to the monitor using `--database /path/to/visionforge.db`.
 
-## 6. Refinement và dữ liệu bổ sung
+## 6. Refinement and additional data
 
-Để chạy vòng cải thiện sau baseline, chuẩn bị một candidate pool riêng, chẳng hạn:
+To run an improvement round after the baseline, prepare a separate candidate pool, for example:
 
 ```text
 datasets/my_pool/
@@ -131,7 +131,7 @@ datasets/my_pool/
 └── images/pool/
 ```
 
-Ví dụ `datasets/my_pool/data.yaml`:
+Example `datasets/my_pool/data.yaml`:
 
 ```yaml
 format: yolo
@@ -143,25 +143,26 @@ names:
   1: car
 ```
 
-Danh sách class và ID phải phù hợp với dataset gốc. Pool có thể chứa ảnh chưa có label; các ảnh này vẫn phải được con người kiểm tra và gán/duyệt annotation trước khi đưa vào training. Workflow hiện cần `pool_path` để lập kế hoạch refinement; baseline `max_rounds = 0` không cần pool.
+The class names and IDs must match the original dataset. The pool may contain images without labels; a person must still inspect and annotate or review them before they are added to training. The current workflow requires `pool_path` for a refinement plan; a baseline with `max_rounds = 0` does not need a pool.
 
-Prompt ví dụ:
+Example prompt:
 
 ```text
-Dùng $visionforge-detection tạo workflow với dataset
-/duong-dan/toi/VisionForge/datasets/my_dataset/data.yaml và candidate pool
-/duong-dan/toi/VisionForge/datasets/my_pool/data.yaml.
-Dùng yolo11n, KPI map50 >= 0.70, baseline 1 epoch, tối đa 1 vòng
-refinement và 2 epochs mỗi vòng. Chạy nền bằng submit_job. Khi tới planning,
-phân tích gap report và đề xuất kế hoạch trong budget. Khi cần review,
-tạo template và chờ tôi kiểm tra annotation; không tự phê duyệt.
+Use $visionforge-detection to create a workflow with the dataset
+/path/to/VisionForge/datasets/my_dataset/data.yaml and candidate pool
+/path/to/VisionForge/datasets/my_pool/data.yaml.
+Use yolo11n, KPI map50 >= 0.70, a 1-epoch baseline, at most one refinement
+round, and at most 2 epochs per round. Run it in the background with submit_job.
+At planning, analyze the gap report and propose a plan within the budget.
+When review is needed, create a template and wait for me to inspect the
+annotations; do not approve them yourself.
 ```
 
-Workflow có thể dừng tại `planning` hoặc `awaiting_review` dù job chạy nền đã hoàn tất. Sau khi người dùng kiểm tra annotation và cung cấp file review, Codex có thể submit review rồi tiếp tục workflow. Các vòng lặp dùng validation split; so sánh kết quả cần giữ protocol đánh giá tương thích.
+A background job can finish while the workflow is stopped at `planning` or `awaiting_review`. After the user inspects the annotations and supplies a review file, Codex can submit the review and continue the workflow. Improvement rounds use the validation split; comparisons require compatible evaluation protocols.
 
-## 7. Ví dụ Python và kiểm thử
+## 7. Python examples and tests
 
-`examples/demo_deft_workflow.py` cung cấp các lệnh tạo, chạy, lập kế hoạch, review và xem kết quả workflow. Để chạy bộ test:
+`examples/demo_deft_workflow.py` provides commands to create, run, plan, review, and inspect a workflow. To run the test suite:
 
 ```bash
 python -m pip install -e '.[agent,detection,mining,dev]'
