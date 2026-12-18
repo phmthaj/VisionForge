@@ -8,7 +8,7 @@ import traceback
 
 from .tools import WorkflowTools
 
-ALLOWED = frozenset({"create_workflow", "get_workflow_state", "get_workflow_context", "advance_workflow",
+ALLOWED = frozenset({"start_event_runner", "list_orchestration_events", "submit_experiment", "export_workflow_report", "compare_experiments", "get_system_capabilities", "submit_dataset_inspection", "submit_dataset_preparation", "wait_for_job", "prepare_dataset", "create_workflow", "get_workflow_state", "get_workflow_context", "advance_workflow",
                      "run_until_blocked", "get_gap_report", "submit_refinement_plan", "create_review_template",
                      "submit_annotation_reviews", "get_workflow_result", "retry_workflow", "recover_workflow",
                      "submit_job", "get_job_status", "get_job_logs", "get_job_result", "cancel_job", "list_jobs"})

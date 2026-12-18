@@ -17,6 +17,7 @@ class WorkflowConfig(WorkflowModel):
     auto_iou: float = Field(default=0.5, gt=0, le=1)
     model_name: str = "yolo11n"
     model_family: str = "yolo"
+    max_agent_calls: int = Field(default=20, ge=0)
     max_rounds: int = Field(default=1, ge=0)
     max_epochs_per_round: int = Field(default=10, ge=1)
     baseline_epochs: int = Field(default=1, ge=1)

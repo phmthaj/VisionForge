@@ -78,6 +78,51 @@ class JobManager:
         job = Job(job_id=job_id, workflow_id=workflow_id, session_id=state.session_id,
                   experiment_id=state.experiment_id, operation=operation,
                   status="queued", created_at=now(), log_path=str(log_dir / f"{job_id}.log"))
+        return self._launch(job)
+
+    def submit_preparation(self, config, operation="prepare_dataset"):
+        if operation not in ("prepare_dataset", "inspect_dataset"):
+            raise ValueError("Unsupported dataset job")
+        from visionforge.tasks.object_detection.data.preparation import DatasetPreparationConfig
+        config = DatasetPreparationConfig.model_validate(config)
+        for existing in self.jobs.list():
+            self._reconcile(existing)
+        job_id = f"job_{uuid.uuid4().hex}"
+        log_dir = Path(self.database_path).parent / "job_logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        job = Job(job_id=job_id, workflow_id=f"preparation_{job_id}", operation=operation,
+                  inputs=config.model_dump(mode="json"), status="queued", created_at=now(),
+                  log_path=str(log_dir / f"{job_id}.log"))
+        return self._launch(job)
+
+    def submit_experiment(self, preparation, name, workflow_config, objectives):
+        from visionforge.tasks.object_detection.data.preparation import DatasetPreparationConfig
+        from visionforge.workflows import WorkflowConfig
+        from visionforge.core.experiments import Objective
+        prep = DatasetPreparationConfig.model_validate(preparation)
+        values = dict(workflow_config)
+        values['dataset_path'] = prep.dataset_path
+        if prep.pool_fraction:
+            values['pool_path'] = 'pending_preparation'
+        config = WorkflowConfig.model_validate(values)
+        objectives = [Objective.model_validate(item).model_dump(mode='json') for item in objectives]
+        if not name.strip() or not objectives:
+            raise ValueError('Experiment name and KPI objectives are required')
+        if config.max_rounds and not prep.pool_fraction:
+            raise ValueError('Refinement rounds require a nonzero candidate pool')
+        for existing in self.jobs.list():
+            self._reconcile(existing)
+        job_id = f"job_{uuid.uuid4().hex}"
+        log_dir = Path(self.database_path).parent / 'job_logs'
+        log_dir.mkdir(parents=True, exist_ok=True)
+        job = Job(job_id=job_id, workflow_id=f'preparation_{job_id}', operation='prepare_and_run',
+                  inputs={'preparation': prep.model_dump(mode='json'), 'name': name,
+                          'workflow_config': config.model_dump(mode='json'), 'objectives': objectives},
+                  status='queued', created_at=now(), log_path=str(log_dir / f'{job_id}.log'))
+        return self._launch(job)
+
+    def _launch(self, job):
+        job_id, workflow_id = job.job_id, job.workflow_id
         with self.jobs.store.transaction() as db:
             count = db.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','running','cancelling','orphaned')").fetchone()[0]
             if count >= self.max_parallel_jobs:
@@ -138,6 +183,9 @@ class JobManager:
 
     def get_job_status(self, job_id):
         job = self._reconcile(self.jobs.get(job_id))
+        if job.operation in ("prepare_dataset", "inspect_dataset") or (job.operation == "prepare_and_run" and job.workflow_id.startswith("preparation_")):
+            return {"job": job.model_dump(mode="json", exclude={"result", "inputs"}),
+                    "progress": {"stage": job.status, "detail": "Dataset inspection" if job.operation == "inspect_dataset" else "Dataset preparation", "fraction": None}}
         from visionforge.workflows import DEFTWorkflow
         from visionforge.core.experiments import ExperimentManager
         workflow = DEFTWorkflow(ExperimentManager(self.database_path))

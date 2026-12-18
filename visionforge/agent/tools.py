@@ -18,6 +18,63 @@ class WorkflowTools:
         if self.jobs.active_for_workflow(workflow_id) is not None:
             raise ValueError("Workflow already has an active background job")
 
+    def prepare_dataset(self, config):
+        from pathlib import Path
+        from visionforge.tasks.object_detection.data.preparation import prepare_dataset
+        root = Path(self.workflow.manager.store.path).parent / "prepared_datasets"
+        return prepare_dataset(config, root).model_dump(mode="json")
+
+    def list_orchestration_events(self, workflow_id, limit=100):
+        from visionforge.core.orchestration.events import EventStore
+        return {"events": EventStore(self.workflow.manager.store).list(workflow_id, limit)}
+
+    def start_event_runner(self, workflow_id):
+        import subprocess
+        import sys
+        from pathlib import Path
+        from visionforge.core.orchestration.runner import EventRunner
+        runner = EventRunner(self.jobs.database_path, workflow_id)
+        runner.activate()
+        log_dir = Path(self.jobs.database_path).parent / 'orchestration_logs'
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = log_dir / f'{workflow_id}.log'
+        with log_path.open('ab', buffering=0) as log:
+            process = subprocess.Popen([sys.executable, '-m', 'visionforge.core.orchestration.runner',
+                         '--database', self.jobs.database_path, '--workflow', workflow_id],
+                         stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                         start_new_session=True, close_fds=True)
+        return {"workflow_id": workflow_id, "pid": process.pid, "log_path": str(log_path),
+                "status": "starting"}
+
+    def get_system_capabilities(self):
+        from visionforge.application.discovery import get_system_capabilities
+        return get_system_capabilities()
+
+    def submit_experiment(self, preparation, name, workflow_config, objectives):
+        job = self.jobs.submit_experiment(preparation, name, workflow_config, objectives)
+        return {"status": job.status, "job_id": job.job_id, "operation": job.operation,
+                "next_action": {"tool": "get_job_status", "arguments": {"job_id": job.job_id}}}
+
+    def submit_dataset_inspection(self, config):
+        job = self.jobs.submit_preparation(config, operation="inspect_dataset")
+        return {"status": job.status, "job_id": job.job_id, "operation": job.operation,
+                "next_action": {"tool": "wait_for_job", "arguments": {"job_id": job.job_id}}}
+
+    def submit_dataset_preparation(self, config):
+        job = self.jobs.submit_preparation(config)
+        return {"status": job.status, "job_id": job.job_id, "operation": job.operation,
+                "next_action": {"tool": "wait_for_job", "arguments": {"job_id": job.job_id}}}
+
+    def wait_for_job(self, job_id, timeout_seconds=30):
+        if not 0 <= timeout_seconds <= 60:
+            raise ValueError("timeout_seconds must be between 0 and 60")
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            status = self.jobs.get_job_status(job_id)
+            if status["job"]["status"] not in ("queued", "running", "cancelling") or time.monotonic() >= deadline:
+                return status
+            time.sleep(min(.25, max(0, deadline - time.monotonic())))
+
     def create_workflow(self, name, config, objectives, session_id=None):
         return self.workflow.create(config, name=name, objectives=objectives, session_id=session_id).model_dump(mode="json")
 
@@ -71,6 +128,13 @@ class WorkflowTools:
     def submit_annotation_reviews(self, workflow_id, reviews_path):
         self._ensure_no_job(workflow_id)
         return self.workflow.submit_reviews(workflow_id, reviews_path).model_dump(mode="json")
+
+    def export_workflow_report(self, workflow_id):
+        from visionforge.application.reporting import export_workflow_report
+        return export_workflow_report(self.workflow, workflow_id)
+
+    def compare_experiments(self, left_run_id, right_run_id):
+        return self.workflow.manager.compare_experiments(left_run_id, right_run_id).model_dump(mode="json")
 
     def get_workflow_result(self, workflow_id):
         return self.workflow.result(workflow_id).model_dump(mode="json")

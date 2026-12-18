@@ -66,8 +66,22 @@ def test_mcp_stdio_handshake_tool_calls_and_errors(tmp_path):
                 await session.initialize()
                 tools = await session.list_tools()
                 names = {tool.name for tool in tools.tools}
-                assert {"create_workflow", "advance_workflow", "get_gap_report", "submit_annotation_reviews",
+                assert {"submit_experiment", "export_workflow_report", "compare_experiments", "submit_dataset_inspection", "get_system_capabilities", "submit_dataset_preparation", "wait_for_job", "prepare_dataset", "create_workflow", "advance_workflow", "get_gap_report", "submit_annotation_reviews",
                         "submit_job", "get_job_status", "get_job_logs", "get_job_result", "cancel_job", "list_jobs"} <= names
+                prep = await session.call_tool("prepare_dataset", {"config": {"dataset_path": str(data), "pool_fraction": 0}})
+                assert not prep.isError and prep.structuredContent["train_count"] == 1
+                assert Path(prep.structuredContent["dataset_path"]).is_file()
+                submitted_prep = await session.call_tool("submit_dataset_preparation", {"config": {"dataset_path": str(data), "pool_fraction": 0}})
+                assert not submitted_prep.isError
+                prep_job = submitted_prep.structuredContent["job_id"]
+                for _ in range(100):
+                    prep_status = await session.call_tool("wait_for_job", {"job_id": prep_job, "timeout_seconds": 1})
+                    assert not prep_status.isError
+                    if prep_status.structuredContent["job"]["status"] not in ("queued", "running", "cancelling"):
+                        break
+                assert prep_status.structuredContent["job"]["status"] == "completed"
+                prep_result = await session.call_tool("get_job_result", {"job_id": prep_job})
+                assert not prep_result.isError and prep_result.structuredContent["train_count"] == 1
                 created = await session.call_tool("create_workflow", {"name": "PRIVATE_PAYLOAD_TEST", "config": {"dataset_path": str(data), "max_rounds": 0},
                     "objectives": [{"metric": "map50", "operator": ">=", "target": .7}]})
                 assert not created.isError

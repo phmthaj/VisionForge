@@ -13,6 +13,7 @@ from mcp.server.fastmcp import FastMCP
 
 from visionforge.core.experiments import Objective
 from visionforge.workflows import RefinementPlan, WorkflowConfig
+from visionforge.tasks.object_detection.data.preparation import DatasetPreparationConfig
 from .telemetry import identifiers, record
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -21,6 +22,7 @@ DATABASE = str(Path(os.environ.get("VISIONFORGE_DB", PROJECT_ROOT / "artifacts" 
 mcp = FastMCP("visionforge-detection", instructions=(
     "Operate object-detection workflows through the state machine. Use submit_job for long-running execution; "
     "check job status occasionally without continuous polling. "
+    "Use prepare_dataset to validate and split an input dataset before creating a workflow; no custom scripts are needed. "
     "Read state and gap evidence before proposing a plan. Never fabricate human annotation reviews. "
     "If the user has not chosen a review mode, ask them to select manual, hybrid or autonomous before creating a workflow. "
     "Hybrid and autonomous need an explicitly trusted labeled pool; do not assume trust. "
@@ -55,6 +57,62 @@ def _call(tool, **arguments):
         record(DATABASE, call_id=call_id, phase="failed", tool=tool, workflow_id=workflow_id,
                job_id=job_id, elapsed_ms=round((time.monotonic() - started) * 1000, 1), error_type=type(exc).__name__)
         raise
+
+
+@mcp.tool()
+def start_event_runner(workflow_id: str) -> dict[str, Any]:
+    """Start an opt-in event runner for an idle workflow; does not resume interrupted operations."""
+    return _call("start_event_runner", workflow_id=workflow_id)
+
+
+@mcp.tool()
+def list_orchestration_events(workflow_id: str, limit: int = 100) -> dict[str, Any]:
+    """List durable event delivery states and reconciliation errors for a workflow."""
+    return _call("list_orchestration_events", workflow_id=workflow_id, limit=limit)
+
+
+@mcp.tool()
+def get_system_capabilities() -> dict[str, Any]:
+    """Discover available GPUs, CUDA, registered models and dataset formats."""
+    return _call("get_system_capabilities")
+
+
+@mcp.tool()
+def submit_experiment(preparation: DatasetPreparationConfig, name: str, workflow_config: dict[str, Any],
+                      objectives: list[Objective]) -> dict[str, Any]:
+    """Start one background job for dataset preparation, workflow creation and automatic execution.
+
+    Workflow config is validated before launch. Its dataset and pool paths are supplied by preparation.
+    """
+    return _call("submit_experiment", preparation=preparation.model_dump(mode="json"), name=name,
+                 workflow_config=workflow_config, objectives=[item.model_dump(mode="json") for item in objectives])
+
+
+@mcp.tool()
+def submit_dataset_inspection(config: DatasetPreparationConfig) -> dict[str, Any]:
+    """Inspect split and class statistics and validate annotations as a background job."""
+    return _call("submit_dataset_inspection", config=config.model_dump(mode="json"))
+
+
+@mcp.tool()
+def submit_dataset_preparation(config: DatasetPreparationConfig) -> dict[str, Any]:
+    """Start dataset validation and preparation as a tracked background job."""
+    return _call("submit_dataset_preparation", config=config.model_dump(mode="json"))
+
+
+@mcp.tool()
+def wait_for_job(job_id: str, timeout_seconds: int = 30) -> dict[str, Any]:
+    """Wait up to 60 seconds for a job; return its current status on timeout."""
+    return _call("wait_for_job", job_id=job_id, timeout_seconds=timeout_seconds)
+
+
+@mcp.tool()
+def prepare_dataset(config: DatasetPreparationConfig) -> dict[str, Any]:
+    """Validate a dataset and create deterministic canonical train/pool inputs while preserving val/test.
+
+    Can take several minutes for large datasets. Does not copy images or change source files.
+    """
+    return _call("prepare_dataset", config=config.model_dump(mode="json"))
 
 
 @mcp.tool()
@@ -110,6 +168,18 @@ def create_review_template(workflow_id: str, output_path: str) -> dict[str, Any]
 def submit_annotation_reviews(workflow_id: str, reviews_path: str) -> dict[str, Any]:
     """Submit an existing human-reviewed annotation file; do not fabricate approvals."""
     return _call("submit_annotation_reviews", workflow_id=workflow_id, reviews_path=reviews_path)
+
+
+@mcp.tool()
+def export_workflow_report(workflow_id: str) -> dict[str, Any]:
+    """Create a managed JSON report with evaluation metrics per experiment and verified best checkpoint."""
+    return _call("export_workflow_report", workflow_id=workflow_id)
+
+
+@mcp.tool()
+def compare_experiments(left_run_id: str, right_run_id: str) -> dict[str, Any]:
+    """Compare two completed evaluation runs and report protocol incompatibilities."""
+    return _call("compare_experiments", left_run_id=left_run_id, right_run_id=right_run_id)
 
 
 @mcp.tool()

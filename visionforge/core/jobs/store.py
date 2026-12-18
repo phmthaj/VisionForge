@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from ..experiments import ExperimentStore
+from ..orchestration.events import emit
 from .schemas import Job
 
 
@@ -29,7 +30,11 @@ class JobStore:
 
     @staticmethod
     def write(db, job):
+        previous = db.execute("SELECT status FROM jobs WHERE id=?", (job.job_id,)).fetchone()
         db.execute("UPDATE jobs SET status=?,payload=? WHERE id=?", (job.status, job.model_dump_json(), job.job_id))
+        if previous and previous[0] != job.status and job.status in ("completed", "failed", "cancelled", "interrupted"):
+            emit(db, "Job" + job.status.capitalize(), job_id=job.job_id,
+                 workflow_id=job.workflow_id, payload={"operation": job.operation, "status": job.status})
 
     def get(self, job_id):
         with self.store.transaction() as db:

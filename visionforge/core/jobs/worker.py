@@ -30,18 +30,64 @@ def run(database_path, job_id):
         job = job.model_copy(update={"status": "running", "started_at": now(), "pid": os.getpid(), "process_start_token": token})
         store.write(db, job)
     try:
-        from visionforge.core.experiments import ExperimentManager
-        from visionforge.workflows import DEFTWorkflow
-        workflow = DEFTWorkflow(ExperimentManager(database_path))
-        if job.operation == "advance_workflow":
-            state = workflow.advance(job.workflow_id)
-        elif job.operation == "run_with_planner":
+        if job.operation == "prepare_and_run":
+            from pathlib import Path
+            from visionforge.tasks.object_detection.data.preparation import prepare_dataset
+            from visionforge.core.experiments import ExperimentManager
+            from visionforge.workflows import DEFTWorkflow
             from .planner import CodexPlanner, run_with_planner
-            state = run_with_planner(workflow, job.workflow_id, CodexPlanner())
+            print("Preparing dataset for automatic workflow", flush=True)
+            prepared = prepare_dataset(job.inputs['preparation'], Path(database_path).parent / 'prepared_datasets')
+            config = dict(job.inputs['workflow_config'])
+            config.update(dataset_path=prepared.dataset_path, pool_path=prepared.pool_path)
+            workflow = DEFTWorkflow(ExperimentManager(database_path))
+            state = workflow.create(config, name=job.inputs['name'], objectives=job.inputs['objectives'])
+            with store.store.transaction() as db:
+                current = store.read(db, job_id)
+                if current.status != 'running':
+                    raise JobCancelled('Cancellation requested before workflow launch')
+                current = current.model_copy(update={'workflow_id': state.workflow_id, 'session_id': state.session_id,
+                                                     'experiment_id': state.experiment_id})
+                db.execute('UPDATE jobs SET workflow_id=? WHERE id=?', (state.workflow_id, job_id))
+                store.write(db, current)
+                job = current
+            print(f"Workflow created: {state.workflow_id}", flush=True)
+            state = run_with_planner(workflow, state.workflow_id, CodexPlanner())
+            result = {'preparation': prepared.model_dump(mode='json'), 'state': state.model_dump(mode='json'),
+                      'workflow_result': workflow.result(state.workflow_id).model_dump(mode='json')}
+        elif job.operation == "inspect_dataset":
+            from collections import Counter
+            from visionforge.tasks.object_detection.data.preparation import DatasetPreparationConfig, _load_source
+            from visionforge.tasks.object_detection.data.validator import validate_dataset
+            print("Inspecting and validating dataset", flush=True)
+            _, dataset = _load_source(DatasetPreparationConfig.model_validate(job.inputs))
+            report = validate_dataset(dataset)
+            counts = Counter(a.class_id for s in dataset.samples for a in s.annotations)
+            result = {"status": "completed", "dataset_id": dataset.dataset_id,
+                      "splits": {name: len(dataset.get_split(name)) for name in ("train", "val", "test", "pool", "unassigned")},
+                      "classes": [{"class_id": c.class_id, "name": c.name, "annotations": counts[c.class_id]} for c in dataset.classes],
+                      "validation": report.to_summary(), "next_action": {"tool": "submit_dataset_preparation"}}
+        elif job.operation == "prepare_dataset":
+            from pathlib import Path
+            from visionforge.tasks.object_detection.data.preparation import prepare_dataset
+            print("Preparing and validating dataset", flush=True)
+            prepared = prepare_dataset(job.inputs, Path(database_path).parent / "prepared_datasets")
+            result = prepared.model_dump(mode="json")
+            result.update(status="completed", next_action={"tool": "create_workflow"})
+            print("Dataset preparation completed", flush=True)
         else:
-            state = workflow.run_until_blocked(job.workflow_id)
-        result = {"state": state.model_dump(mode="json"),
-                  "workflow_result": workflow.result(job.workflow_id).model_dump(mode="json")}
+            from visionforge.core.experiments import ExperimentManager
+            from visionforge.workflows import DEFTWorkflow
+            workflow = DEFTWorkflow(ExperimentManager(database_path))
+            if job.operation == "advance_workflow":
+                state = workflow.advance(job.workflow_id)
+            elif job.operation == "run_with_planner":
+                from .planner import CodexPlanner, run_with_planner
+                state = run_with_planner(workflow, job.workflow_id, CodexPlanner())
+            else:
+                state = workflow.run_until_blocked(job.workflow_id)
+            result = {"state": state.model_dump(mode="json"),
+                      "workflow_result": workflow.result(job.workflow_id).model_dump(mode="json")}
         with store.store.transaction() as db:
             current = store.read(db, job_id)
             # If the operation returned, it completed even when cancellation

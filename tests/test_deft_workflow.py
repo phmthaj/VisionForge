@@ -176,3 +176,15 @@ def test_modified_export_is_rejected_before_training(tmp_path):
     with pytest.raises(ValueError, match="export changed"):
         workflow.advance(state.workflow_id)
     assert workflow.get(state.workflow_id).stage == "failed"
+
+
+def test_managed_workflow_report_tracks_each_evaluation(tmp_path):
+    from visionforge.application.reporting import export_workflow_report
+    workflow, state, _ = setup(tmp_path, max_rounds=0)
+    state = workflow.run_until_blocked(state.workflow_id)
+    output = export_workflow_report(workflow, state.workflow_id)
+    report = json.loads(Path(output['path']).read_text())
+    assert report['stage'] == 'budget_exhausted'
+    assert report['experiments'][0]['evaluations'][0]['metrics']['map50'] == .5
+    artifacts = workflow.manager.store.list_artifacts(state.experiment_id)
+    assert any(a.kind == 'workflow_report' and a.path == output['path'] for a in artifacts)

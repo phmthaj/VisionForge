@@ -86,6 +86,14 @@ The first command only needs to be run once for your Codex configuration; update
 
 The MCP script uses the current Python environment if it has the dependencies; otherwise, it tries a micromamba environment named `visionforge`. If the server does not start, check your environment and repeat the installation in step 1. If Codex reports that a model is unavailable to your account, select an available model in Codex and try again; this is a Codex configuration issue, not a dataset error.
 
+## Prepare a dataset for a workflow
+
+The `submit_dataset_preparation` MCP tool starts a background job that validates the source dataset and creates reproducible canonical dataset and candidate-pool files under `artifacts/prepared_datasets/`. It keeps the validation and test splits, groups byte-identical training images into the same partition, preserves training class coverage, and records a manifest and validation report. It does not copy images or modify the source; original images must remain available and unchanged. Visual near-duplicates may still cross partitions. A dataset directory must contain exactly one YAML; alternatively pass the YAML path. YOLO YAML without `format` is recognized when it contains `names`, `train`, and `val`.
+
+Ask Codex to prepare the dataset using `submit_dataset_preparation`, specify `pool_fraction` (for example, 0.2) and `seed`, and then use its returned `dataset_path` and `pool_path` in `create_workflow`. Set `pool_fraction` to 0 for a baseline without a pool. Use `wait_for_job` or `get_job_status` and `get_job_result` to inspect the background job. The older `prepare_dataset` tool remains available synchronously. Do not use this split as proof that annotations are trustworthy: autonomous and hybrid modes still require an explicit trust decision.
+
+For unattended execution, `submit_experiment` combines preparation, workflow creation and `run_with_planner` in one background job. Provide `preparation`, a name, workflow configuration and KPI objectives. The returned job ID is available immediately; the workflow ID appears in job status after preparation. Human-review states, errors and cancellation still stop the job. `get_system_capabilities` reports available GPUs and registered models; `submit_dataset_inspection` runs validation and statistics as a job. `export_workflow_report` creates a managed JSON report, while `compare_experiments` checks compatibility between evaluation runs.
+
 ## 4. Example prompt: run a baseline
 
 Replace the dataset path with your actual path, then paste this into Codex:
@@ -191,3 +199,9 @@ A background job can finish while the workflow is stopped at `planning` or `awai
 python -m pip install -e '.[agent,detection,mining,dev]'
 python -m pytest -q
 ```
+
+## Event-driven workflow runner (experimental)
+
+For an existing idle workflow, `start_event_runner` starts a detached runner that consumes durable workflow/job events. It schedules deterministic steps and invokes the Codex planner only at `planning`; `list_orchestration_events` shows delivery status. The runner stops for human review, terminal workflow states, job failure or cancellation. It uses local SQLite polling internally, without LLM polling.
+
+The runner is opt-in and independent of the existing `submit_experiment`/`run_with_planner` path. Do not run both for the same workflow. `max_agent_calls` bounds planner attempts for this runner (default: 20). Expired event leases, planner failures or ambiguous worker states require manual reconciliation; there is no automatic reboot recovery or automatic notification to a closed Codex session. Restarting a runner or retrying work must follow inspection of the job and event history.

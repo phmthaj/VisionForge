@@ -1,6 +1,7 @@
 """SQLite-backed workflow state with compare-and-swap revisions."""
 
 from .schemas import WorkflowState
+from visionforge.core.orchestration.events import emit
 
 
 class WorkflowStore:
@@ -14,6 +15,7 @@ class WorkflowStore:
         with self.store.transaction() as db:
             db.execute("INSERT INTO workflows(id,revision,payload) VALUES(?,?,?)", (state.workflow_id, state.revision, state.model_dump_json()))
             db.execute("INSERT INTO workflow_events(workflow_id,event,revision) VALUES(?,?,?)", (state.workflow_id, "created", state.revision))
+            emit(db, "WorkflowCreated", workflow_id=state.workflow_id, revision=state.revision, payload={"stage": state.stage})
 
     def get(self, workflow_id):
         with self.store.transaction() as db:
@@ -30,6 +32,12 @@ class WorkflowStore:
             if cursor.rowcount != 1:
                 raise RuntimeError("Workflow state changed concurrently; reload before retry")
             db.execute("INSERT INTO workflow_events(workflow_id,event,revision) VALUES(?,?,?)", (state.workflow_id, event, updated.revision))
+            event_types = {"planning": "PlanningRequired", "awaiting_review": "ReviewRequired",
+                           "completed": "WorkflowCompleted", "budget_exhausted": "BudgetExhausted",
+                           "failed": "WorkflowFailed", "paused": "WorkflowPaused"}
+            event_type = event_types.get(updated.stage) if updated.stage != state.stage else None
+            emit(db, event_type or "WorkflowUpdated", workflow_id=state.workflow_id,
+                 revision=updated.revision, payload={"stage": updated.stage, "event": event})
         return updated
 
     def history(self, workflow_id):
