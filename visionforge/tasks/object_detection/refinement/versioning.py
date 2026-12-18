@@ -73,8 +73,13 @@ def create_version(dataset, pool, reviewed, fingerprints, reviews, config, outpu
                 raise ValueError(f"Candidate changed after deduplication: {original.image_id}")
             if fingerprints[original.image_id].sha256 != review.image_sha256:
                 raise ValueError(f"Candidate changed since review: {original.image_id}")
-            copy_sample(sample, pool, "candidate", {"source_image_id": original.image_id, "operation": "reviewed_copy",
-                                                       "reviewer": review.reviewer}, expected_sha256=review.image_sha256)
+            from .schemas import AutomaticDecision
+            provenance = {"source_image_id": original.image_id}
+            if isinstance(review, AutomaticDecision):
+                provenance.update(operation="auto_validated_copy", policy_version=review.policy_version)
+            else:
+                provenance.update(operation="reviewed_copy", reviewer=review.reviewer)
+            copy_sample(sample, pool, "candidate", provenance, expected_sha256=review.image_sha256)
 
         count = 0
         current_counts = class_counts(new_samples)
@@ -132,7 +137,7 @@ def create_version(dataset, pool, reviewed, fingerprints, reviews, config, outpu
                                   added_images=len(reviewed), augmented_images=count,
                                   rejected_images=sum(r.verdict == "rejected" for r in reviews),
                                   class_counts_before=class_counts(baseline), class_counts_after=class_counts(new_samples),
-                                  limitations=("Only reviewed candidate annotations enter training.",
+                                  limitations=("Candidate annotations are human reviewed or automatically validated according to the recorded policy.",
                                                "Near-duplicate detection is heuristic and does not guarantee absence of leakage.",
                                                "Pool/unassigned samples are not included in this supervised version.",
                                                "Augmentation benefit requires retraining and held-out evaluation."))

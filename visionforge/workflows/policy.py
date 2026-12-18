@@ -8,7 +8,8 @@ TRANSITIONS = {
     "data_prepared": {"evaluating"},
     "evaluating": {"completed", "budget_exhausted", "analyzing_gaps", "paused"},
     "analyzing_gaps": {"planning"}, "planning": {"mining"},
-    "mining": {"awaiting_review"}, "awaiting_review": {"refining"},
+    "mining": {"awaiting_review", "validating_candidates"},
+    "validating_candidates": {"awaiting_review", "refining", "paused"}, "awaiting_review": {"refining"},
     "refining": {"initialized"},
 }
 

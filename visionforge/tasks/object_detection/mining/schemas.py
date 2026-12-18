@@ -33,6 +33,8 @@ class Candidate(MiningModel):
     file_path: str
     split: Literal["pool", "unassigned"]
     is_labeled: bool
+    image_sha256: str | None = None
+    annotations_sha256: str | None = None
     similarity: float = Field(ge=-1, le=1)
     query_id: str
     query_image_id: str

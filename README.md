@@ -121,7 +121,30 @@ Add `--job JOB_ID` to follow a specific job, or `--once` for a single snapshot. 
 
 By default, state is stored in `artifacts/visionforge.db`; exported datasets, checkpoints, and reports are stored under `artifacts/`. These files are not committed to GitHub. If you change the MCP database with the `VISIONFORGE_DB` environment variable, pass the same path to the monitor using `--database /path/to/visionforge.db`.
 
-## 6. Refinement and additional data
+## 6. Review modes
+
+Before creating a workflow, Codex should ask you to select a mode if you have not specified one. It can use its interactive question interface when available:
+
+- **manual** (default for existing API clients): a person reviews every selected candidate.
+- **hybrid**: with an explicitly trusted labeled pool, images whose labels agree with confident model predictions can be accepted automatically; uncertain or unlabeled images require human review.
+- **autonomous**: applies the same check but rejects uncertain candidates. If none are accepted, the workflow pauses.
+
+For hybrid or autonomous refinement, explicitly set `review_mode` and `trusted_labeled_pool: true` when you trust the pool's existing annotations. Confidence (`auto_confidence`, default 0.8) and IoU (`auto_iou`, default 0.5) are configurable. Images without annotations, low-confidence predictions, mismatches, or invalid detections do not pass automatically. Model agreement is a heuristic, not proof that annotations are accurate or complete; pseudo-label generation is not supported. Reports and dataset manifests identify automatic decisions separately from human reviews. Human review remains necessary to add uncertain images in hybrid mode.
+
+Candidate review mode and job operation are separate settings. To automatically continue between rounds, ask Codex to submit `run_with_planner` as the background job operation. The worker runs training and evaluation without an LLM waiting or polling, then starts a separate, bounded Codex CLI turn only at `planning`. It validates the returned plan against the existing workflow limits and continues. The job stops at human review, failure, unknown KPI, or a terminal state. After a human review is submitted, start another `run_with_planner` job to continue. This does not resume the original Codex conversation.
+
+The planner uses a clean temporary directory, a read-only sandbox, no project or user MCP configuration, and a structured output schema. It needs an authenticated Codex CLI and an available model. Set `VISIONFORGE_PLANNER_MODEL` in the MCP server environment only if the default model is unavailable. One Codex call per planning step consumes tokens; no LLM calls are needed while waiting for training. Planner input and validated plans are recorded as experiment artifacts. If the job or machine stops unexpectedly, inspect status and recover explicitly; automatic restart is not implemented.
+
+Example additional instruction for Codex:
+
+```text
+After creating the workflow, submit a run_with_planner background job.
+Continue automatically through refinement rounds within the configured budgets.
+Stop for human review or errors and return the workflow ID and job ID.
+Do not poll continuously.
+```
+
+## 7. Refinement and additional data
 
 To run an improvement round after the baseline, prepare a separate candidate pool, for example:
 
@@ -151,7 +174,7 @@ Example prompt:
 Use $visionforge-detection to create a workflow with the dataset
 /path/to/VisionForge/datasets/my_dataset/data.yaml and candidate pool
 /path/to/VisionForge/datasets/my_pool/data.yaml.
-Use yolo11n, KPI map50 >= 0.70, a 1-epoch baseline, at most one refinement
+Use manual review mode, yolo11n, KPI map50 >= 0.70, a 1-epoch baseline, at most one refinement
 round, and at most 2 epochs per round. Run it in the background with submit_job.
 At planning, analyze the gap report and propose a plan within the budget.
 When review is needed, create a template and wait for me to inspect the
@@ -160,7 +183,7 @@ annotations; do not approve them yourself.
 
 A background job can finish while the workflow is stopped at `planning` or `awaiting_review`. After the user inspects the annotations and supplies a review file, Codex can submit the review and continue the workflow. Improvement rounds use the validation split; comparisons require compatible evaluation protocols.
 
-## 7. Python examples and tests
+## 8. Python examples and tests
 
 `examples/demo_deft_workflow.py` provides commands to create, run, plan, review, and inspect a workflow. To run the test suite:
 

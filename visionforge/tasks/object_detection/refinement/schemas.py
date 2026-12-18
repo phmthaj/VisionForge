@@ -28,6 +28,16 @@ class AnnotationReview(RefinementModel):
         return self
 
 
+class AutomaticDecision(RefinementModel):
+    image_id: str
+    image_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    annotations_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    verdict: Literal["approved", "rejected"]
+    annotations: tuple[Annotation, ...] = ()
+    policy_version: Literal["model_agreement_v1"] = "model_agreement_v1"
+
+
+
 class AugmentationConfig(RefinementModel):
     operations: tuple[Literal["brightness", "contrast", "gamma", "gaussian_blur", "horizontal_flip", "scale_down"], ...] = ()
     target_class_ids: tuple[int, ...] = ()

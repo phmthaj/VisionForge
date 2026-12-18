@@ -76,12 +76,14 @@ def mine_candidates(dataset, pool_dataset, gap_report, embedder, config=None, ou
     retrieval = {key: value for key, value in retrieval.items() if key in kept_ids}
     ranked = rank_candidates(retrieval, index, config.budget, config.diversity_weight, config.min_similarity)
     samples = {sample.image_id: sample for sample in kept}
+    from ..data.fingerprints import annotation_hash
     selected = []
     for image_id, score, diversity in ranked:
         sample = samples[image_id]
         similarity, query = retrieval[image_id]
         selected.append(Candidate(image_id=image_id, file_path=sample.file_path, split=sample.split,
-                                  is_labeled=sample.is_labeled, similarity=similarity, query_id=query.query_id,
+                                  is_labeled=sample.is_labeled, image_sha256=fingerprints[image_id].sha256,
+                                  annotations_sha256=annotation_hash(sample), similarity=similarity, query_id=query.query_id,
                                   query_image_id=query.image_id, query_evidence=query.evidence,
                                   diversity_similarity=diversity, selection_score=score,
                                   reason="Nearest weak query with greedy diversity ranking; review annotation before training."))

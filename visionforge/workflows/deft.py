@@ -58,12 +58,24 @@ class DEFTWorkflow:
             state = self.advance(workflow_id)
         return state
 
-    def submit_plan(self, workflow_id, plan):
+    def submit_plan(self, workflow_id, plan, *, expected_revision=None):
         state = self.get(workflow_id)
+        if expected_revision is not None and state.revision != expected_revision:
+            raise RuntimeError("Workflow changed while planning; discard the stale plan")
         plan = RefinementPlan.model_validate(plan)
         validate_plan(state, plan)
         validate_transition(state.stage, "mining")
         return self.store.update(state, "plan_accepted", stage="mining", plan=plan)
+
+    def _review_candidates(self, state, mining):
+        if not state.auto_validation_path:
+            return mining.selected
+        raw = Path(state.auto_validation_path).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != state.auto_validation_sha256:
+            raise ValueError("Automatic validation report changed")
+        report = json.loads(raw)
+        needed = {entry["image_id"] for entry in report["entries"] if entry["decision"] == "needs_review"}
+        return tuple(candidate for candidate in mining.selected if candidate.image_id in needed)
 
     def submit_reviews(self, workflow_id, path):
         state = self.get(workflow_id)
@@ -75,7 +87,8 @@ class DEFTWorkflow:
         raw = path.read_bytes()
         reviews = tuple(AnnotationReview.model_validate(item) for item in json.loads(raw))
         mining = MiningResult.model_validate_json(Path(state.mining_result_path).read_text(encoding="utf-8"))
-        if len(reviews) != len(mining.selected) or {r.image_id for r in reviews} != {c.image_id for c in mining.selected}:
+        required = self._review_candidates(state, mining)
+        if len(reviews) != len(required) or {r.image_id for r in reviews} != {c.image_id for c in required}:
             raise ValueError("Reviews must cover each selected candidate exactly once")
         if len({r.image_id for r in reviews}) != len(reviews):
             raise ValueError("Duplicate candidate reviews")
@@ -96,7 +109,7 @@ class DEFTWorkflow:
             raise ValueError("Mining result does not match the candidate pool")
         samples = {s.image_id: s for s in pool.samples}
         templates = []
-        for candidate in mining.selected:
+        for candidate in self._review_candidates(state, mining):
             sample = samples[candidate.image_id]
             if sample.split not in ("pool", "unassigned") or (sample.file_path, sample.split) != (candidate.file_path, candidate.split):
                 raise ValueError("Mining candidate no longer matches pool")
@@ -146,11 +159,11 @@ class DEFTWorkflow:
         if state.stage in TERMINAL or state.stage in ("planning", "awaiting_review", "failed", "paused"):
             raise ValueError(f"Workflow cannot advance from {state.stage}")
         kinds = {"initialized": "preparation", "data_prepared": "training", "evaluating": "evaluation",
-                 "analyzing_gaps": "analysis", "mining": "mining", "refining": "refinement"}
+                 "analyzing_gaps": "analysis", "mining": "mining", "validating_candidates": "validation", "refining": "refinement"}
         kind = kinds[state.stage]
         if kind == "training" and state.training_attempts >= state.config.max_training_attempts_per_round:
             raise ValueError("Training attempt budget exhausted for this round")
-        if kind == "evaluation" or (kind == "training" and state.round > 0):
+        if kind in ("evaluation", "validation") or (kind == "training" and state.round > 0):
             self._verify_model_artifact(state)
         claimed = self.store.update(state, f"{kind}_started", in_progress=True,
                                     training_attempts=state.training_attempts + (kind == "training"))
@@ -180,7 +193,18 @@ class DEFTWorkflow:
                 target = "planning"
             elif kind == "mining":
                 result = self.executor.mine(claimed, directory)
-                target = "awaiting_review"
+                target = "awaiting_review" if claimed.config.review_mode == "manual" else "validating_candidates"
+            elif kind == "validation":
+                result = self.executor.validate_candidates(claimed, directory)
+                report = json.loads(Path(result["auto_validation_path"]).read_text(encoding="utf-8"))
+                decisions = [entry["decision"] for entry in report["entries"]]
+                if "needs_review" in decisions:
+                    target = "awaiting_review"
+                elif "approved" in decisions:
+                    target = "refining"
+                else:
+                    target = "paused"
+                    result["stop_reason"] = "No candidate passed automatic validation"
             else:
                 result = self.executor.refine(claimed, directory)
                 target = "data_prepared"
@@ -218,7 +242,7 @@ class DEFTWorkflow:
                 changes.update({"experiment_id": child.experiment_id, "round": claimed.round + 1, "training_attempts": 0,
                                 "prepared_dataset_path": None, "export_report_path": None, "export_fingerprint": None,
                                 "validated_fingerprint": None, "evaluation_run_id": None, "predictions_path": None,
-                                "gap_dir": None, "mining_result_path": None, "reviews_path": None, "reviews_sha256": None})
+                                "gap_dir": None, "mining_result_path": None, "auto_validation_path": None, "auto_validation_sha256": None, "reviews_path": None, "reviews_sha256": None})
             validate_transition(claimed.stage, target)
             return self.store.update(claimed, f"{kind}_completed", stage=target, in_progress=False, active_run_id=None, **changes)
         except Exception as exc:
@@ -252,8 +276,10 @@ class DEFTWorkflow:
             raise ValueError("Only failed or paused workflows can be retried")
         if self.manager.get_experiment(state.experiment_id).status != "running":
             raise ValueError("Experiment is not running; manual reconciliation required")
+        if state.stage == "paused" and state.stop_reason == "No candidate passed automatic validation":
+            raise ValueError("No candidates passed validation; inspect the report and create a new workflow or change the pool")
         target = state.failed_stage if state.stage == "failed" else "evaluating"
-        if target not in ("initialized", "data_prepared", "evaluating", "analyzing_gaps", "mining", "refining"):
+        if target not in ("initialized", "data_prepared", "evaluating", "analyzing_gaps", "mining", "validating_candidates", "refining"):
             raise ValueError("No retryable stage")
         return self.store.update(state, "retry_requested", stage=target, error=None, failed_stage=None, stop_reason=None)
 

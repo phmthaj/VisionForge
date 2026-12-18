@@ -10,7 +10,7 @@ class Job(BaseModel):
     workflow_id: str
     session_id: str | None = None
     experiment_id: str | None = None
-    operation: Literal["advance_workflow", "run_until_blocked"]
+    operation: Literal["advance_workflow", "run_until_blocked", "run_with_planner"]
     status: Literal["queued", "running", "cancelling", "orphaned", "completed", "failed", "cancelled", "interrupted"]
     created_at: str
     started_at: str | None = None

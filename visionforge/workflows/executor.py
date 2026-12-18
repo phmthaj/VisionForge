@@ -13,7 +13,7 @@ from visionforge.tasks.object_detection.data.schemas import DetectionDataset
 from visionforge.tasks.object_detection.mining import CLIPImageEmbedder, MiningConfig, mine_candidates
 from visionforge.tasks.object_detection.mining.schemas import MiningResult
 from visionforge.tasks.object_detection.models import (EvaluationConfig, ModelArtifact, ModelRegistry,
-                                                        PredictionResult, TrainingConfig, register_detection_models)
+                                                        PredictionResult, TrainingConfig, InferenceConfig, register_detection_models)
 from visionforge.tasks.object_detection.refinement import AnnotationReview, AugmentationConfig, RefinementConfig, refine_dataset
 
 
@@ -186,14 +186,44 @@ class DetectionExecutor:
         path = work_dir / "mining" / "mining_result.json"
         return {"mining_result_path": str(path), "artifacts": [("mining_result", path)]}
 
+    def validate_candidates(self, state, work_dir):
+        from .auto_validation import validate_candidates
+        dataset = self._validated_dataset(state)
+        pool = load_pool(state.config.pool_path)
+        mining = MiningResult.model_validate_json(Path(state.mining_result_path).read_text(encoding="utf-8"))
+        selected = {c.image_id for c in mining.selected}
+        samples = tuple(s.model_copy(update={"split": "pool"}) for s in pool.samples if s.image_id in selected)
+        if len(samples) != len(selected) or not samples:
+            raise ValueError("Mining candidates missing from pool")
+        prediction_pool = pool.model_copy(update={"samples": samples})
+        artifact = ModelArtifact.model_validate_json(Path(state.model_artifact_path).read_text(encoding="utf-8"))
+        cfg = InferenceConfig(confidence_threshold=min(0.05, state.config.auto_confidence),
+                              device=state.config.training.get("device", "auto"))
+        predictions = self._adapter(state).predict(artifact, prediction_pool, "pool", cfg, work_dir / "predictions")
+        report = validate_candidates(dataset, pool, mining, predictions, state.config.review_mode,
+                                     state.config.auto_confidence, state.config.auto_iou)
+        path = work_dir / "auto_validation_report.json"
+        path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        return {"auto_validation_path": str(path), "auto_validation_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "artifacts": [("auto_validation_report", path)]}
+
     def refine(self, state, work_dir):
         dataset = self._validated_dataset(state)
         pool = load_pool(state.config.pool_path)
         mining = MiningResult.model_validate_json(Path(state.mining_result_path).read_text(encoding="utf-8"))
-        raw_reviews = Path(state.reviews_path).read_bytes()
-        if hashlib.sha256(raw_reviews).hexdigest() != state.reviews_sha256:
-            raise ValueError("Review file changed after submission")
-        reviews = tuple(AnnotationReview.model_validate(item) for item in json.loads(raw_reviews))
+        reviews = ()
+        if state.auto_validation_path:
+            from .auto_validation import automatic_decisions
+            raw = Path(state.auto_validation_path).read_bytes()
+            if hashlib.sha256(raw).hexdigest() != state.auto_validation_sha256:
+                raise ValueError("Automatic validation report changed")
+            report = json.loads(raw)
+            reviews = automatic_decisions(report, pool)
+        if state.reviews_path:
+            raw_reviews = Path(state.reviews_path).read_bytes()
+            if hashlib.sha256(raw_reviews).hexdigest() != state.reviews_sha256:
+                raise ValueError("Review file changed after submission")
+            reviews += tuple(AnnotationReview.model_validate(item) for item in json.loads(raw_reviews))
         cfg = RefinementConfig(dataset_id=f"{dataset.dataset_id}_round_{state.round + 1}_{state.workflow_id[-8:]}",
                                augmentation=AugmentationConfig(operations=state.plan.augmentation,
                                                                target_class_ids=state.plan.target_class_ids,

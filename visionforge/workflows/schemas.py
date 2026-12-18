@@ -11,6 +11,10 @@ class WorkflowModel(BaseModel):
 class WorkflowConfig(WorkflowModel):
     dataset_path: str = Field(min_length=1)
     pool_path: str | None = None
+    review_mode: Literal["manual", "autonomous", "hybrid"] = "manual"
+    trusted_labeled_pool: bool = False
+    auto_confidence: float = Field(default=0.8, gt=0, le=1)
+    auto_iou: float = Field(default=0.5, gt=0, le=1)
     model_name: str = "yolo11n"
     model_family: str = "yolo"
     max_rounds: int = Field(default=1, ge=0)
@@ -26,6 +30,8 @@ class WorkflowConfig(WorkflowModel):
 
     @model_validator(mode="after")
     def validate_limits(self):
+        if self.review_mode != "manual" and self.max_rounds > 0 and (not self.pool_path or not self.trusted_labeled_pool):
+            raise ValueError("Autonomous and hybrid refinement require an explicitly trusted labeled pool")
         if self.baseline_epochs > self.max_epochs_per_round:
             raise ValueError("Baseline epochs exceed the per-round budget")
         if self.evaluation.get("split", "val") != "val":
@@ -57,7 +63,7 @@ class WorkflowState(WorkflowModel):
     experiment_id: str
     config: WorkflowConfig
     stage: Literal["initialized", "data_prepared", "evaluating", "analyzing_gaps", "planning",
-                   "mining", "awaiting_review", "refining", "completed", "budget_exhausted", "failed", "paused"] = "initialized"
+                   "mining", "validating_candidates", "awaiting_review", "refining", "completed", "budget_exhausted", "failed", "paused"] = "initialized"
     round: int = Field(default=0, ge=0)
     revision: int = Field(default=0, ge=0)
     in_progress: bool = False
@@ -76,6 +82,8 @@ class WorkflowState(WorkflowModel):
     gap_dir: str | None = None
     mining_result_path: str | None = None
     plan: RefinementPlan | None = None
+    auto_validation_path: str | None = None
+    auto_validation_sha256: str | None = None
     reviews_path: str | None = None
     reviews_sha256: str | None = None
     stop_reason: str | None = None

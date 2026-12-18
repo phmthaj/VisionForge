@@ -32,6 +32,12 @@ def workflow_context(workflow, workflow_id, limit=10):
         result = json.loads(Path(state.mining_result_path).read_text(encoding="utf-8"))
         mining = {"selected_count": len(result["selected"]), "excluded_count": len(result["excluded"]),
                   "candidates": result["selected"][:limit], "path": state.mining_result_path}
+    validation = None
+    if state.auto_validation_path:
+        report = json.loads(Path(state.auto_validation_path).read_text(encoding="utf-8"))
+        validation = {"path": state.auto_validation_path, "counts": {kind: sum(e["decision"] == kind for e in report["entries"])
+                      for kind in ("approved", "rejected", "needs_review")},
+                      "needs_review": [e for e in report["entries"] if e["decision"] == "needs_review"][:limit]}
     actions = {"planning": "submit_refinement_plan", "awaiting_review": "create_review_template and obtain human review",
                "failed": "inspect error; retry only if safe", "paused": "investigate KPI or comparability",
                "completed": "get_workflow_result", "budget_exhausted": "get_workflow_result"}
@@ -39,5 +45,6 @@ def workflow_context(workflow, workflow_id, limit=10):
     return AgentContext(workflow_id=state.workflow_id, session_id=state.session_id,
                         experiment_id=state.experiment_id, stage=state.stage, round=state.round,
                         in_progress=state.in_progress, dataset_id=state.dataset_id, kpi=kpi,
+                        review_mode=state.config.review_mode, validation_summary=validation,
                         gap_summary=gap, mining_summary=mining, next_action=action,
                         stop_reason=state.stop_reason, error=state.error)

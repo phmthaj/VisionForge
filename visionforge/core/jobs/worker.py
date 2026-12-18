@@ -35,6 +35,9 @@ def run(database_path, job_id):
         workflow = DEFTWorkflow(ExperimentManager(database_path))
         if job.operation == "advance_workflow":
             state = workflow.advance(job.workflow_id)
+        elif job.operation == "run_with_planner":
+            from .planner import CodexPlanner, run_with_planner
+            state = run_with_planner(workflow, job.workflow_id, CodexPlanner())
         else:
             state = workflow.run_until_blocked(job.workflow_id)
         result = {"state": state.model_dump(mode="json"),
@@ -52,7 +55,7 @@ def run(database_path, job_id):
             try:
                 state = workflow.get(job.workflow_id)
                 blocked = {"planning", "awaiting_review", "completed", "budget_exhausted", "paused"}
-                if job.operation == "run_until_blocked" and not state.in_progress and state.stage in blocked:
+                if job.operation in ("run_until_blocked", "run_with_planner") and not state.in_progress and state.stage in blocked:
                     completed_result = {"state": state.model_dump(mode="json"),
                                         "workflow_result": workflow.result(job.workflow_id).model_dump(mode="json")}
             except Exception:

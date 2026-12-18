@@ -61,13 +61,13 @@ class JobManager:
         return None
 
     def submit_job(self, workflow_id, operation="run_until_blocked"):
-        if operation not in ("advance_workflow", "run_until_blocked"):
+        if operation not in ("advance_workflow", "run_until_blocked", "run_with_planner"):
             raise ValueError("Unsupported job operation")
         from visionforge.workflows import DEFTWorkflow
         from visionforge.core.experiments import ExperimentManager
         workflow = DEFTWorkflow(ExperimentManager(self.database_path))
         state = workflow.get(workflow_id)
-        if state.in_progress or state.stage in ("planning", "awaiting_review", "completed", "budget_exhausted", "failed", "paused"):
+        if state.in_progress or state.stage in ("awaiting_review", "completed", "budget_exhausted", "failed", "paused") or (state.stage == "planning" and operation != "run_with_planner"):
             raise ValueError(f"Workflow cannot start a background job from {state.stage}")
         # Reconcile dead workers before checking the global capacity.
         for existing in self.jobs.list():

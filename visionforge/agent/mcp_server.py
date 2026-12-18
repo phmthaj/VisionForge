@@ -22,6 +22,8 @@ mcp = FastMCP("visionforge-detection", instructions=(
     "Operate object-detection workflows through the state machine. Use submit_job for long-running execution; "
     "check job status occasionally without continuous polling. "
     "Read state and gap evidence before proposing a plan. Never fabricate human annotation reviews. "
+    "If the user has not chosen a review mode, ask them to select manual, hybrid or autonomous before creating a workflow. "
+    "Hybrid and autonomous need an explicitly trusted labeled pool; do not assume trust. "
     "Unknown KPI or incomparable evaluation is not success. Recover only after the prior worker has stopped."
 ))
 
@@ -129,8 +131,8 @@ def recover_workflow(workflow_id: str, worker_stopped: bool) -> dict[str, Any]:
 
 
 @mcp.tool()
-def submit_job(workflow_id: str, operation: Literal["advance_workflow", "run_until_blocked"] = "run_until_blocked") -> dict[str, Any]:
-    """Start a detached workflow job and return immediately. Default concurrency is one local job."""
+def submit_job(workflow_id: str, operation: Literal["advance_workflow", "run_until_blocked", "run_with_planner"] = "run_until_blocked") -> dict[str, Any]:
+    """Start a detached job; run_with_planner invokes Codex at planning and continues until review or terminal state."""
     return _call("submit_job", workflow_id=workflow_id, operation=operation)
 
 

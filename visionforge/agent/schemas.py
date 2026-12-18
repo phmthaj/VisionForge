@@ -11,6 +11,8 @@ class AgentContext(BaseModel):
     experiment_id: str
     stage: str
     round: int = Field(ge=0)
+    review_mode: str = "manual"
+    validation_summary: dict[str, Any] | None = None
     in_progress: bool
     dataset_id: str
     kpi: dict[str, Any] | None = None
