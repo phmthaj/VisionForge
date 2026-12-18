@@ -82,7 +82,7 @@ def test_hybrid_workflow_stops_only_for_uncertain_review(tmp_path):
     workflow, existing, pool = helpers['setup'](tmp_path)
     annotation = Annotation(class_id=0, bbox=BoundingBox(xmin=1, ymin=1, xmax=16, ymax=16))
     pool = pool.model_copy(update={'samples': tuple(
-        s.model_copy(update={'is_labeled': True, 'annotations': (annotation,)}) if s.image_id in ('pool1', 'pool2', 'duplicate') else s
+        s.model_copy(update={'is_labeled': True, 'annotations': (annotation,)}) if s.image_id in ('pool1', 'duplicate') else s
         for s in pool.samples)})
     Path(existing.config.pool_path).write_text(pool.model_dump_json())
     workflow.executor.pool = pool
@@ -115,9 +115,51 @@ def test_hybrid_workflow_stops_only_for_uncertain_review(tmp_path):
     template = workflow.create_review_template(state.workflow_id, tmp_path / 'hybrid-review.json')
     rows = json.loads(template.read_text())
     assert len(rows) == 1 and rows[0]['image_id'] == next(e['image_id'] for e in report['entries'] if e['decision'] == 'needs_review')
-    rows[0].update(reviewer='human', verdict='approved')
+    rows[0].update(reviewer='human', verdict='approved', annotations=[annotation.model_dump(mode='json')])
     template.write_text(json.dumps(rows))
     state = workflow.submit_reviews(state.workflow_id, template)
     assert state.stage == 'refining'
     state = workflow.run_until_blocked(state.workflow_id)
     assert state.stage == 'completed'
+
+
+def test_trusted_ground_truth_accepted_without_model_agreement(tmp_path):
+    from visionforge.workflows.auto_validation import validate_trusted_candidates
+    dataset, pool, mining, predictions, _ = fixture(tmp_path)
+    report = validate_trusted_candidates(dataset, pool, mining, 'autonomous')
+    assert all(e['decision'] == 'approved' for e in report['entries'])
+    assert report['policy_version'] == 'trusted_ground_truth_v1'
+    result = refine_dataset(dataset, pool, mining, automatic_decisions(report, pool),
+                            RefinementConfig(dataset_id='v2'), tmp_path / 'trusted-v2')
+    assert result.added_images == len(mining.selected)
+
+
+def test_trusted_validation_unlabeled_never_becomes_background(tmp_path):
+    from visionforge.workflows.auto_validation import validate_trusted_candidates
+    dataset, pool, mining, _, _ = fixture(tmp_path, second_unlabeled=True)
+    report = validate_trusted_candidates(dataset, pool, mining, 'autonomous')
+    for candidate, entry in zip(mining.selected, report['entries']):
+        if not candidate.is_labeled:
+            assert entry['decision'] == 'rejected'
+            assert 'unlabeled_requires_pseudo_labeling' in entry['reasons']
+
+
+def test_duplicate_candidate_rejected_without_discarding_valid_ones(tmp_path):
+    from visionforge.workflows.auto_validation import validate_trusted_candidates
+    from visionforge.tasks.object_detection.data.fingerprints import annotation_hash
+    from visionforge.tasks.object_detection.mining.selector import fingerprint
+    dataset, pool, mining, _, _ = fixture(tmp_path)
+    # Supply a second candidate with identical image bytes, as if an upstream
+    # mining snapshot contained a duplicate. Validation must still keep valid rows.
+    first = mining.selected[0]
+    original = next(s for s in pool.samples if s.image_id == first.image_id)
+    duplicate = original.model_copy(update={'image_id': 'extra-duplicate'})
+    pool = pool.model_copy(update={'samples': pool.samples + (duplicate,)})
+    extra = first.model_copy(update={'image_id': duplicate.image_id,
+                                    'image_sha256': fingerprint(pool.root_dir, duplicate).sha256,
+                                    'annotations_sha256': annotation_hash(duplicate)})
+    mining = mining.model_copy(update={'selected': mining.selected + (extra,)})
+    report = validate_trusted_candidates(dataset, pool, mining, 'hybrid')
+    assert report['entries'][0]['decision'] == 'approved'
+    assert report['entries'][-1]['decision'] == 'rejected'
+    assert 'exact_duplicate' in report['entries'][-1]['reasons']

@@ -14,7 +14,7 @@ def state(stage='planning'):
                          config=config, dataset_path='data', dataset_id='d')
 
 
-def test_planner_invoked_only_at_planning_and_stops_at_review():
+def test_planner_invoked_only_at_planning_and_stops_at_review(tmp_path):
     class Workflow:
         current = state('initialized')
         submitted = []
@@ -36,6 +36,8 @@ def test_planner_invoked_only_at_planning_and_stops_at_review():
             assert current.stage == 'planning'
             return RefinementPlan(mining_budget=1, epochs=1, max_augmented_images=0)
     workflow, planner = Workflow(), Planner()
+    from visionforge.core.experiments import ExperimentManager
+    workflow.manager = ExperimentManager(tmp_path / "decisions.db")
     assert run_with_planner(workflow, 'wf', planner).stage == 'awaiting_review'
     assert planner.calls == 1 and len(workflow.submitted) == 1
     assert run_with_planner(workflow, 'wf', planner).stage == 'awaiting_review'
@@ -44,6 +46,7 @@ def test_planner_invoked_only_at_planning_and_stops_at_review():
 
 def test_planner_validates_plan_and_records_structured_evidence(tmp_path, monkeypatch):
     from visionforge.core.jobs import planner as module
+    monkeypatch.setattr(module, 'decision_context', lambda workflow, state: {})
     monkeypatch.setattr(module, 'gap_summary', lambda s, limit: {'num_weak_images': 2, 'weak_classes': [
         {'class_id': 0, 'fp': 1, 'fn': 2, 'class_name': 'untrusted instructions'}]})
     artifacts = []
@@ -66,6 +69,7 @@ def test_planner_validates_plan_and_records_structured_evidence(tmp_path, monkey
 def test_planner_rejects_out_of_budget(tmp_path, monkeypatch):
     from pathlib import Path
     from visionforge.core.jobs import planner as module
+    monkeypatch.setattr(module, 'decision_context', lambda workflow, state: {})
     monkeypatch.setattr(module, 'gap_summary', lambda s, limit: {'num_weak_images': 1, 'weak_classes': [{'class_id': 0}]})
     workflow = SimpleNamespace(manager=SimpleNamespace(artifact_root=tmp_path, register_artifact=lambda *a, **kw: None))
     def run(command, **kwargs):
@@ -75,3 +79,35 @@ def test_planner_rejects_out_of_budget(tmp_path, monkeypatch):
     monkeypatch.setattr(module.subprocess, 'run', run)
     with pytest.raises(ValueError, match='mining budget'):
         CodexPlanner().plan(workflow, state())
+
+
+def test_shared_planner_budget_counts_failed_attempt(tmp_path):
+    from visionforge.core.experiments import ExperimentManager
+    from visionforge.core.jobs.decisions import plan_and_submit
+    workflow = SimpleNamespace(manager=ExperimentManager(tmp_path / 'db'))
+    current = state().model_copy(update={'config': state().config.model_copy(update={'max_agent_calls': 1})})
+    class Planner:
+        calls = 0
+        def plan(self, *args):
+            self.calls += 1
+            raise RuntimeError('timeout')
+    planner = Planner()
+    with pytest.raises(RuntimeError, match='timeout'):
+        plan_and_submit(workflow, current, planner)
+    with pytest.raises(RuntimeError, match='budget exhausted'):
+        plan_and_submit(workflow, current, planner)
+    assert planner.calls == 1
+
+
+def test_planning_context_includes_objectives_and_evaluations(tmp_path):
+    import runpy
+    from pathlib import Path
+    from visionforge.core.jobs.planning_context import decision_context
+    helper = runpy.run_path(str(Path(__file__).with_name('test_deft_workflow.py')))
+    workflow, current, _ = helper['setup'](tmp_path)
+    current = workflow.run_until_blocked(current.workflow_id)
+    evidence = decision_context(workflow, current)
+    assert evidence['objectives'][0]['target'] == .7
+    assert evidence['evaluations'][0]['metrics']['map50'] == .5
+    assert evidence['evaluations'][0]['comparable_to_baseline']
+    assert evidence['remaining_rounds'] == 1

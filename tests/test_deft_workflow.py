@@ -188,3 +188,47 @@ def test_managed_workflow_report_tracks_each_evaluation(tmp_path):
     assert report['experiments'][0]['evaluations'][0]['metrics']['map50'] == .5
     artifacts = workflow.manager.store.list_artifacts(state.experiment_id)
     assert any(a.kind == 'workflow_report' and a.path == output['path'] for a in artifacts)
+
+
+def test_invalid_training_config_rejected_before_workflow_creation(tmp_path):
+    workflow, state, _ = setup(tmp_path)
+    with pytest.raises(ValueError, match="batch"):
+        workflow.create(state.config.model_copy(update={"training": {"batch": 8}}), name="bad",
+                        objectives=[Objective(metric="map50", operator=">=", target=.7)])
+    assert len(workflow.manager.list_experiments(state.session_id)) == 1
+
+
+def test_paused_workflow_exposes_verified_baseline_checkpoint(tmp_path):
+    workflow, state, _ = setup(tmp_path)
+    state = workflow.run_until_blocked(state.workflow_id)
+    workflow.store.update(state, 'test_pause', stage='paused', stop_reason='No candidates')
+    result = workflow.result(state.workflow_id)
+    assert result.best_experiment['checkpoint_status'] == 'verified'
+    assert result.best_experiment['value'] == .5
+
+
+def test_resume_validation_preserves_baseline_and_old_report(tmp_path):
+    import hashlib
+    from visionforge.workflows.executor import load_canonical
+    workflow, state, pool = setup(tmp_path)
+    cfg = state.config.model_copy(update={'review_mode': 'autonomous', 'trusted_labeled_pool': True})
+    state = workflow.store.update(state, 'set_test_policy', config=cfg)
+    state = workflow.run_until_blocked(state.workflow_id)
+    workflow.submit_plan(state.workflow_id, RefinementPlan(mining_budget=2, epochs=1))
+    state = workflow.advance(state.workflow_id)
+    workflow.manager.register_artifact(state.experiment_id, 'mining_result', state.mining_result_path)
+    report = tmp_path / 'old_report.json'
+    report.write_text('{"policy_version":"model_agreement_v1","entries":[]}')
+    original = report.read_bytes()
+    workflow.manager.register_artifact(state.experiment_id, 'auto_validation_report', report)
+    state = workflow.store.update(state, 'test_pause', stage='paused', stop_reason='No candidate passed automatic validation',
+        auto_validation_path=str(report.resolve()), auto_validation_sha256=hashlib.sha256(original).hexdigest())
+    workflow.executor._validated_dataset = lambda state: load_canonical(state.dataset_path)
+    baseline, checkpoint, attempts = state.baseline_run_id, state.model_artifact_path, state.training_attempts
+    resumed = workflow.resume_validation(state.workflow_id)
+    assert resumed.stage == 'validating_candidates'
+    assert resumed.baseline_run_id == baseline and resumed.model_artifact_path == checkpoint
+    assert resumed.training_attempts == attempts and report.read_bytes() == original
+    assert resumed.auto_validation_path is None and resumed.mining_result_path == state.mining_result_path
+    with pytest.raises(ValueError, match='paused'):
+        workflow.resume_validation(state.workflow_id)

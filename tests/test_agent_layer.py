@@ -66,7 +66,7 @@ def test_mcp_stdio_handshake_tool_calls_and_errors(tmp_path):
                 await session.initialize()
                 tools = await session.list_tools()
                 names = {tool.name for tool in tools.tools}
-                assert {"submit_experiment", "export_workflow_report", "compare_experiments", "submit_dataset_inspection", "get_system_capabilities", "submit_dataset_preparation", "wait_for_job", "prepare_dataset", "create_workflow", "advance_workflow", "get_gap_report", "submit_annotation_reviews",
+                assert {"resume_workflow", "submit_experiment", "export_workflow_report", "compare_experiments", "submit_dataset_inspection", "get_system_capabilities", "submit_dataset_preparation", "wait_for_job", "prepare_dataset", "create_workflow", "advance_workflow", "get_gap_report", "submit_annotation_reviews",
                         "submit_job", "get_job_status", "get_job_logs", "get_job_result", "cancel_job", "list_jobs"} <= names
                 prep = await session.call_tool("prepare_dataset", {"config": {"dataset_path": str(data), "pool_fraction": 0}})
                 assert not prep.isError and prep.structuredContent["train_count"] == 1
@@ -86,6 +86,8 @@ def test_mcp_stdio_handshake_tool_calls_and_errors(tmp_path):
                     "objectives": [{"metric": "map50", "operator": ">=", "target": .7}]})
                 assert not created.isError
                 wf_id = created.structuredContent["workflow_id"]
+                resumed = await session.call_tool("resume_workflow", {"workflow_id": wf_id})
+                assert not resumed.isError and resumed.structuredContent["status"] == "ready"
                 prepared = await session.call_tool("advance_workflow", {"workflow_id": wf_id})
                 assert not prepared.isError and prepared.structuredContent["stage"] == "data_prepared"
                 state = await session.call_tool("get_workflow_context", {"workflow_id": wf_id})
@@ -120,3 +122,26 @@ def test_mcp_stdio_handshake_tool_calls_and_errors(tmp_path):
     monitor = subprocess.run([sys.executable, "-m", "visionforge.agent.monitor", "--database", str(tmp_path / "mcp.db"), "--once"],
                              capture_output=True, text=True, check=True)
     assert "MCP" in monitor.stdout and "submit_job" in monitor.stdout
+
+
+def test_resume_idle_workflow_and_reject_conflicting_identifiers(tmp_path):
+    _, _, _, data, _ = fixture_paths(tmp_path)
+    tools = WorkflowTools(tmp_path / 'db')
+    state = tools.create_workflow('resume', {'dataset_path': str(data), 'max_rounds': 0},
+                                  [Objective(metric='map50', operator='>=', target=.7)])
+    result = tools.resume_workflow(workflow_id=state['workflow_id'])
+    assert result['status'] == 'ready' and result['state']['stage'] == 'initialized'
+    with pytest.raises(ValueError, match='exactly one'):
+        tools.resume_workflow(workflow_id=state['workflow_id'], run_id='other')
+
+
+def test_resume_does_not_reset_training_attempt_budget(tmp_path):
+    _, _, _, data, _ = fixture_paths(tmp_path)
+    tools = WorkflowTools(tmp_path / 'db')
+    raw = tools.create_workflow('resume', {'dataset_path': str(data), 'max_rounds': 0},
+                               [Objective(metric='map50', operator='>=', target=.7)])
+    state = tools.workflow.get(raw['workflow_id'])
+    tools.workflow.store.update(state, 'test_failure', stage='failed', failed_stage='data_prepared', training_attempts=1)
+    with pytest.raises(ValueError, match='budget exhausted'):
+        tools.resume_workflow(workflow_id=state.workflow_id)
+    assert tools.workflow.get(state.workflow_id).training_attempts == 1

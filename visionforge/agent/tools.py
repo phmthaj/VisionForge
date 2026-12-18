@@ -139,6 +139,61 @@ class WorkflowTools:
     def get_workflow_result(self, workflow_id):
         return self.workflow.result(workflow_id).model_dump(mode="json")
 
+    def resume_workflow(self, workflow_id=None, run_id=None):
+        if (workflow_id is None) == (run_id is None):
+            raise ValueError("Provide exactly one of workflow_id or run_id")
+        if run_id is not None:
+            run = self.workflow.manager.store.get_run(run_id)
+            workflow_id = run.config.get("workflow_id")
+            if not workflow_id:
+                raise ValueError("Run is not associated with a workflow")
+            current = self.workflow.get(workflow_id)
+            if run.experiment_id != current.experiment_id:
+                raise ValueError("Cannot rewind to a run from an earlier experiment")
+            matching = [r for r in self.workflow.manager.store.list_runs(current.experiment_id)
+                        if r.config.get('workflow_id') == workflow_id]
+            if not matching or matching[-1].run_id != run_id:
+                raise ValueError("Use the latest run or workflow_id; historical runs cannot rewind workflow state")
+        self._ensure_no_job(workflow_id)
+        state = self.workflow.get(workflow_id)
+        jobs = self.jobs.list_jobs(workflow_id, limit=1)
+        if state.in_progress:
+            if not jobs or jobs[0]['status'] not in ('interrupted', 'cancelled'):
+                raise ValueError("Cannot prove the interrupted worker stopped; inspect process identity before recovery")
+            state = self.workflow.recover_interrupted(workflow_id, worker_stopped=True)
+        if state.stage in ('completed', 'budget_exhausted'):
+            return {"state": state.model_dump(mode='json'), "workflow_id": workflow_id,
+                    "status": "terminal", "next_action": {"tool": "get_workflow_result", "arguments": {"workflow_id": workflow_id}}}
+        if state.stage == 'paused' and state.stop_reason == 'No candidate passed automatic validation':
+            state = self.workflow.resume_validation(workflow_id)
+        elif state.stage in ('failed', 'paused'):
+            target = state.failed_stage if state.stage == 'failed' else 'evaluating'
+            from visionforge.tasks.object_detection.models.schemas import TrainingConfig, EvaluationConfig
+            TrainingConfig.model_validate(state.config.training)
+            EvaluationConfig.model_validate(state.config.evaluation)
+            if target == 'data_prepared' and state.training_attempts >= state.config.max_training_attempts_per_round:
+                raise ValueError('Training attempt budget exhausted; resume does not grant additional attempts')
+            if target != 'initialized':
+                self.workflow.executor._validated_dataset(state)
+            if target in ('evaluating', 'validating_candidates') or (target == 'data_prepared' and state.round > 0):
+                self.workflow._verify_model_artifact(state)
+            state = self.workflow.retry(workflow_id)
+        else:
+            # Already idle at an executable step or a human/agent decision point.
+            if state.prepared_dataset_path:
+                self.workflow.executor._validated_dataset(state)
+        from visionforge.core.orchestration.events import EventStore
+        pending_errors = [e for e in EventStore(self.workflow.manager.store).list(workflow_id, 500)
+                          if e['status'] in ('failed', 'needs_reconciliation')]
+        if pending_errors:
+            return {'state': state.model_dump(mode='json'), 'workflow_id': workflow_id,
+                    'status': 'needs_reconciliation', 'reason': 'Unresolved event side effects require inspection',
+                    'next_action': {'tool': 'list_orchestration_events', 'arguments': {'workflow_id': workflow_id}}}
+        action = 'create_review_template' if state.stage == 'awaiting_review' else 'start_event_runner'
+        return {"state": state.model_dump(mode="json"), "workflow_id": workflow_id,
+                "status": "ready", "next_action": {"tool": action, "arguments": {"workflow_id": workflow_id}},
+                "training_resume": "Incomplete training restarts the training step within its attempt budget; optimizer-state resume is not implied."}
+
     def retry_workflow(self, workflow_id):
         self._ensure_no_job(workflow_id)
         return self.workflow.retry(workflow_id).model_dump(mode="json")

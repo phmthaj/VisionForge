@@ -34,7 +34,7 @@ class AutomaticDecision(RefinementModel):
     annotations_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     verdict: Literal["approved", "rejected"]
     annotations: tuple[Annotation, ...] = ()
-    policy_version: Literal["model_agreement_v1"] = "model_agreement_v1"
+    policy_version: Literal["model_agreement_v1", "trusted_ground_truth_v1"] = "model_agreement_v1"
 
 
 

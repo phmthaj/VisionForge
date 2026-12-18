@@ -26,7 +26,7 @@ class WorkflowConfig(WorkflowModel):
     max_training_attempts_per_round: int = Field(default=1, ge=1)
     metric: str = "map50"
     direction: Literal["min", "max"] = "max"
-    training: dict[str, Any] = Field(default_factory=dict)
+    training: dict[str, Any] = Field(default_factory=dict, description="TrainingConfig fields, e.g. batch_size, device, patience; do not use backend-specific batch.")
     evaluation: dict[str, Any] = Field(default_factory=dict)
 
     @model_validator(mode="after")

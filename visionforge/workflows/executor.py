@@ -13,7 +13,7 @@ from visionforge.tasks.object_detection.data.schemas import DetectionDataset
 from visionforge.tasks.object_detection.mining import CLIPImageEmbedder, MiningConfig, mine_candidates
 from visionforge.tasks.object_detection.mining.schemas import MiningResult
 from visionforge.tasks.object_detection.models import (EvaluationConfig, ModelArtifact, ModelRegistry,
-                                                        PredictionResult, TrainingConfig, InferenceConfig, register_detection_models)
+                                                        PredictionResult, TrainingConfig, register_detection_models)
 from visionforge.tasks.object_detection.refinement import AnnotationReview, AugmentationConfig, RefinementConfig, refine_dataset
 
 
@@ -187,21 +187,13 @@ class DetectionExecutor:
         return {"mining_result_path": str(path), "artifacts": [("mining_result", path)]}
 
     def validate_candidates(self, state, work_dir):
-        from .auto_validation import validate_candidates
+        from .auto_validation import validate_trusted_candidates
+        if not state.config.trusted_labeled_pool:
+            raise ValueError("Automatic validation requires explicitly trusted ground truth")
         dataset = self._validated_dataset(state)
         pool = load_pool(state.config.pool_path)
         mining = MiningResult.model_validate_json(Path(state.mining_result_path).read_text(encoding="utf-8"))
-        selected = {c.image_id for c in mining.selected}
-        samples = tuple(s.model_copy(update={"split": "pool"}) for s in pool.samples if s.image_id in selected)
-        if len(samples) != len(selected) or not samples:
-            raise ValueError("Mining candidates missing from pool")
-        prediction_pool = pool.model_copy(update={"samples": samples})
-        artifact = ModelArtifact.model_validate_json(Path(state.model_artifact_path).read_text(encoding="utf-8"))
-        cfg = InferenceConfig(confidence_threshold=min(0.05, state.config.auto_confidence),
-                              device=state.config.training.get("device", "auto"))
-        predictions = self._adapter(state).predict(artifact, prediction_pool, "pool", cfg, work_dir / "predictions")
-        report = validate_candidates(dataset, pool, mining, predictions, state.config.review_mode,
-                                     state.config.auto_confidence, state.config.auto_iou)
+        report = validate_trusted_candidates(dataset, pool, mining, state.config.review_mode)
         path = work_dir / "auto_validation_report.json"
         path.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
         return {"auto_validation_path": str(path), "auto_validation_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),

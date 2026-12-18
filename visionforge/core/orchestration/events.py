@@ -44,6 +44,12 @@ class EventStore:
             db.row_factory = __import__('sqlite3').Row
             return dict(db.execute('SELECT * FROM orchestration_events WHERE id=?', (event_id,)).fetchone())
 
+    def release(self, event_id, owner):
+        with self.store.transaction() as db:
+            changed = db.execute("UPDATE orchestration_events SET status='pending',lease_owner=NULL,lease_until=NULL WHERE id=? AND status='claimed' AND lease_owner=?", (event_id, owner))
+            if changed.rowcount != 1:
+                raise RuntimeError('Event lease is no longer owned by this runner')
+
     def finish(self, event_id, owner, *, error=None):
         with self.store.transaction() as db:
             changed = db.execute("UPDATE orchestration_events SET status=?, error=?, lease_owner=NULL, lease_until=NULL WHERE id=? AND status='claimed' AND lease_owner=?", ('failed' if error else 'done', error, event_id, owner))

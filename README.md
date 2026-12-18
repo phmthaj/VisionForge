@@ -134,10 +134,10 @@ By default, state is stored in `artifacts/visionforge.db`; exported datasets, ch
 Before creating a workflow, Codex should ask you to select a mode if you have not specified one. It can use its interactive question interface when available:
 
 - **manual** (default for existing API clients): a person reviews every selected candidate.
-- **hybrid**: with an explicitly trusted labeled pool, images whose labels agree with confident model predictions can be accepted automatically; uncertain or unlabeled images require human review.
-- **autonomous**: applies the same check but rejects uncertain candidates. If none are accepted, the workflow pauses.
+- **hybrid**: with an explicitly trusted labeled pool, structurally valid trusted labels are accepted; unlabeled or ambiguous images require human review.
+- **autonomous**: applies the same check but rejects unlabeled or ambiguous candidates. If none are accepted, the workflow pauses.
 
-For hybrid or autonomous refinement, explicitly set `review_mode` and `trusted_labeled_pool: true` when you trust the pool's existing annotations. Confidence (`auto_confidence`, default 0.8) and IoU (`auto_iou`, default 0.5) are configurable. Images without annotations, low-confidence predictions, mismatches, or invalid detections do not pass automatically. Model agreement is a heuristic, not proof that annotations are accurate or complete; pseudo-label generation is not supported. Reports and dataset manifests identify automatic decisions separately from human reviews. Human review remains necessary to add uncertain images in hybrid mode.
+For hybrid or autonomous refinement, explicitly set `review_mode` and `trusted_labeled_pool: true` when you trust the pool's existing annotations. VisionForge verifies candidate provenance, class mappings, geometry and duplicate/leakage checks without asking the trainee model to approve ground truth. Unlabeled candidates and unconfirmed empty annotations are not automatically accepted. Co-DETR pseudo-labeling for unlabeled pools is not yet implemented. Reports and manifests distinguish automatic decisions from human reviews.
 
 Candidate review mode and job operation are separate settings. To automatically continue between rounds, ask Codex to submit `run_with_planner` as the background job operation. The worker runs training and evaluation without an LLM waiting or polling, then starts a separate, bounded Codex CLI turn only at `planning`. It validates the returned plan against the existing workflow limits and continues. The job stops at human review, failure, unknown KPI, or a terminal state. After a human review is submitted, start another `run_with_planner` job to continue. This does not resume the original Codex conversation.
 
@@ -204,4 +204,11 @@ python -m pytest -q
 
 For an existing idle workflow, `start_event_runner` starts a detached runner that consumes durable workflow/job events. It schedules deterministic steps and invokes the Codex planner only at `planning`; `list_orchestration_events` shows delivery status. The runner stops for human review, terminal workflow states, job failure or cancellation. It uses local SQLite polling internally, without LLM polling.
 
-The runner is opt-in and independent of the existing `submit_experiment`/`run_with_planner` path. Do not run both for the same workflow. `max_agent_calls` bounds planner attempts for this runner (default: 20). Expired event leases, planner failures or ambiguous worker states require manual reconciliation; there is no automatic reboot recovery or automatic notification to a closed Codex session. Restarting a runner or retrying work must follow inspection of the job and event history.
+The runner is opt-in and independent of the existing `submit_experiment`/`run_with_planner` path. Do not run both for the same workflow. `max_agent_calls` bounds persisted planner attempts across both execution paths (default: 20); failed attempts also count. Planner input includes bounded evaluation history, numeric training summaries and remaining budgets. Expired event leases, planner failures or ambiguous worker states require manual reconciliation; there is no automatic reboot recovery or automatic notification to a closed Codex session. Restarting a runner or retrying work must follow inspection of the job and event history.
+
+
+## Resume an existing workflow
+
+Call `resume_workflow` with exactly one `workflow_id` or its latest `run_id`. The tool checks active workers and stored state before preparing the next step. It can recover an interrupted operation only when job process reconciliation confirms that the worker stopped. Training retries obey the original attempt budget; optimizer-state or mid-epoch resume is not implied. Historical runs cannot rewind a later experiment.
+
+A workflow paused because all candidates failed the former validation policy can resume at candidate validation after verifying the existing checkpoint, dataset, registered mining result, report and candidate fingerprints. Old reports remain registered artifacts. The response includes `status` and `next_action`; follow it to start the event runner or supply human reviews. Unresolved failed/expired events return `needs_reconciliation` rather than silently starting another job.

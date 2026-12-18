@@ -8,6 +8,7 @@ from pathlib import Path
 
 from visionforge.core.experiments import ExperimentManager
 from visionforge.core.jobs import JobManager
+from visionforge.core.jobs.manager import JobCapacityError
 from visionforge.core.jobs.planner import CodexPlanner
 from visionforge.core.orchestration.events import EventStore, emit
 from visionforge.workflows import DEFTWorkflow
@@ -34,6 +35,19 @@ class EventRunner:
             emit(db, 'RunnerActivated', workflow_id=state.workflow_id,
                  payload={'stage': state.stage, 'revision': state.revision})
 
+    def _blocked_by_job(self, latest):
+        if not latest or latest[0]['status'] not in ('failed', 'cancelled', 'interrupted', 'orphaned'):
+            return False
+        if latest[0]['status'] == 'orphaned':
+            return True
+        # Only a recorded explicit retry after the prior worker stopped authorizes continuation.
+        from datetime import datetime
+        finished = latest[0].get('finished_at')
+        if not finished:
+            return True
+        retries = [e for e in self.workflow.store.history(self.workflow_id) if e['event'] == 'retry_requested']
+        return not retries or datetime.fromisoformat(retries[-1]['created_at'].replace('Z', '+00:00')) <= datetime.fromisoformat(finished.replace('Z', '+00:00'))
+
     def process_one(self):
         event = self.events.claim(self.owner, workflow_id=self.workflow_id)
         if not event:
@@ -48,7 +62,7 @@ class EventRunner:
                 self.events.finish(event['id'], self.owner)
                 return True
             latest = self.jobs.list_jobs(self.workflow_id, limit=1)
-            if latest and latest[0]['status'] in ('failed', 'cancelled', 'interrupted', 'orphaned'):
+            if self._blocked_by_job(latest):
                 self.events.finish(event['id'], self.owner)
                 return True
             active = self.jobs.active_for_workflow(self.workflow_id)
@@ -68,21 +82,13 @@ class EventRunner:
                 self.events.finish(event['id'], self.owner)
                 return True
             if state.stage == 'planning':
-                revision = state.revision
-                with self.manager.store.transaction() as db:
-                    count = db.execute('SELECT count(*) FROM orchestration_decisions WHERE workflow_id=?', (self.workflow_id,)).fetchone()[0]
-                    if count >= state.config.max_agent_calls:
-                        raise RuntimeError('Agent call budget exhausted')
-                    try:
-                        db.execute("INSERT INTO orchestration_decisions(workflow_id,revision,status) VALUES(?,?,'reserved')", (self.workflow_id, revision))
-                    except __import__('sqlite3').IntegrityError as exc:
-                        raise RuntimeError('Planning already attempted; manual reconciliation required') from exc
-                plan = self.planner.plan(self.workflow, state)
-                state = self.workflow.submit_plan(self.workflow_id, plan, expected_revision=revision)
-                with self.manager.store.transaction() as db:
-                    db.execute("UPDATE orchestration_decisions SET status='accepted' WHERE workflow_id=? AND revision=?", (self.workflow_id, revision))
+                from visionforge.core.jobs.decisions import plan_and_submit
+                state = plan_and_submit(self.workflow, state, self.planner)
             self.jobs.submit_job(self.workflow_id, 'run_until_blocked')
             self.events.finish(event['id'], self.owner)
+        except JobCapacityError:
+            self.events.release(event["id"], self.owner)
+            return False
         except Exception as exc:
             self.events.finish(event['id'], self.owner, error=f'{type(exc).__name__}: {exc}')
             raise
@@ -100,7 +106,7 @@ class EventRunner:
                     if blocked:
                         raise RuntimeError('Event delivery requires manual reconciliation')
                     latest = self.jobs.list_jobs(self.workflow_id, limit=1)
-                    if latest and latest[0]['status'] in ('failed', 'cancelled', 'interrupted', 'orphaned'):
+                    if self._blocked_by_job(latest):
                         return self.workflow.get(self.workflow_id)
                     state = self.workflow.get(self.workflow_id)
                     if state.stage in ('completed', 'budget_exhausted', 'awaiting_review', 'failed', 'paused') and not state.in_progress:

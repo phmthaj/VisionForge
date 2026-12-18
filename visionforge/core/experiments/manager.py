@@ -163,18 +163,18 @@ class ExperimentManager:
         metrics, _ = self.store.get_metrics(run_id)
         return check_kpi(session.objectives, metrics)
 
-    def get_best_experiment(self, session_id, baseline_run_id, metric, direction="max"):
+    def get_best_experiment(self, session_id, baseline_run_id, metric, direction="max", *, include_unfinished=False):
         if direction not in ("min", "max"):
             raise ValueError("direction must be min or max")
         baseline = self.store.get_run(baseline_run_id)
         baseline_exp = self.store.get_experiment(baseline.experiment_id)
         if baseline_exp.session_id != session_id:
             raise ValueError("Baseline run must belong to the session")
-        if not baseline_exp.is_baseline or baseline_exp.status != "completed":
+        if not baseline_exp.is_baseline or (not include_unfinished and baseline_exp.status != "completed"):
             raise ValueError("Baseline run must belong to the completed baseline experiment")
         candidates = []
         for exp in self.store.list_experiments(session_id):
-            if exp.status != "completed":
+            if not include_unfinished and exp.status != "completed":
                 continue
             for run in self.store.list_runs(exp.experiment_id):
                 if run.kind != "evaluation" or run.status != "completed":

@@ -79,5 +79,58 @@ def automatic_decisions(report, pool):
             raise ValueError("Pool image or annotation changed after automatic validation")
         decisions.append(AutomaticDecision(image_id=entry["image_id"], image_sha256=entry["image_sha256"],
                           annotations_sha256=entry["annotations_sha256"], verdict=entry["decision"],
-                          annotations=entry["annotations"]))
+                          annotations=entry["annotations"], policy_version=report.get("policy_version", "model_agreement_v1")))
     return tuple(decisions)
+
+
+def validate_trusted_candidates(dataset, pool, mining, mode):
+    """Accept structurally valid trusted annotations, never score them using the trainee."""
+    from visionforge.tasks.object_detection.mining.selector import duplicate
+    if mode not in ('hybrid', 'autonomous'):
+        raise ValueError('Automatic validation requires hybrid or autonomous mode')
+    if mining.dataset_id != dataset.dataset_id or mining.pool_dataset_id != pool.dataset_id:
+        raise ValueError('Mining dataset IDs do not match')
+    if Path(mining.pool_root_dir).resolve() != Path(pool.root_dir).resolve() or Path(mining.reference_root_dir).resolve() != Path(dataset.root_dir).resolve():
+        raise ValueError('Mining dataset roots do not match')
+    if {c.class_id: c.name for c in dataset.classes} != {c.class_id: c.name for c in pool.classes}:
+        raise ValueError('Class mappings do not match')
+    samples = {s.image_id: s for s in pool.samples}
+    ids = [c.image_id for c in mining.selected]
+    if len(ids) != len(set(ids)) or any(i not in samples for i in ids):
+        raise ValueError('Invalid or duplicate candidate IDs')
+    originals = [samples[i] for i in ids]
+    protected = [(s, fingerprint(dataset.root_dir, s)) for s in dataset.samples if s.split in ('train', 'val', 'test')]
+    if not any(s.split in ('val', 'test') for s, _ in protected):
+        raise ValueError('Validation or test references are required')
+    accepted = []
+    fingerprints = {s.image_id: fingerprint(pool.root_dir, s) for s in originals}
+    entries = []
+    for candidate in mining.selected:
+        sample = samples[candidate.image_id]
+        if sample.split not in ('pool', 'unassigned') or (sample.file_path, sample.split, sample.is_labeled) != (candidate.file_path, candidate.split, candidate.is_labeled):
+            raise ValueError('Candidate changed since mining')
+        image_hash = fingerprints[sample.image_id].sha256
+        labels_hash = annotation_hash(sample)
+        if not candidate.image_sha256 or not candidate.annotations_sha256 or image_hash != candidate.image_sha256 or labels_hash != candidate.annotations_sha256:
+            raise ValueError('Candidate image or annotation changed since mining')
+        reasons = []
+        if not sample.is_labeled:
+            reasons.append('unlabeled_requires_pseudo_labeling')
+        elif not sample.annotations:
+            reasons.append('background_not_independently_confirmed')
+        elif any(a.ignore or a.iscrowd for a in sample.annotations):
+            reasons.append('unsupported_annotation_flags')
+        hit = next((duplicate(fingerprints[sample.image_id], fp, mining.config.near_duplicate_hamming)
+                    for _, fp in protected + accepted
+                    if duplicate(fingerprints[sample.image_id], fp, mining.config.near_duplicate_hamming)), None)
+        if hit:
+            reasons.append(hit[0])
+        verdict = 'approved' if not reasons else 'needs_review' if mode == 'hybrid' and not hit else 'rejected'
+        if verdict == 'approved':
+            accepted.append((sample, fingerprints[sample.image_id]))
+        entries.append({'image_id': sample.image_id, 'image_sha256': image_hash,
+                        'annotations_sha256': labels_hash, 'decision': verdict, 'reasons': reasons,
+                        'annotations': [a.model_dump(mode='json') for a in sample.annotations]})
+    return {'policy_version': 'trusted_ground_truth_v1', 'mode': mode, 'dataset_id': dataset.dataset_id,
+            'pool_dataset_id': pool.dataset_id, 'entries': entries,
+            'limitation': 'Trusted annotations are structurally checked; correctness is not independently established.'}

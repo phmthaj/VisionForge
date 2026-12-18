@@ -189,6 +189,16 @@ def get_workflow_result(workflow_id: str) -> dict[str, Any]:
 
 
 @mcp.tool()
+def resume_workflow(workflow_id: str | None = None, run_id: str | None = None) -> dict[str, Any]:
+    """Verify and resume an idle, failed or interrupted workflow without rewinding completed steps.
+
+    Supply exactly one workflow ID or its latest run ID. Active or orphaned workers block resume.
+    Existing checkpoint, dataset and reports must verify. This prepares state; start the event runner afterwards.
+    """
+    return _call("resume_workflow", workflow_id=workflow_id, run_id=run_id)
+
+
+@mcp.tool()
 def retry_workflow(workflow_id: str) -> dict[str, Any]:
     """Request a retry of a failed or paused step, subject to workflow budgets."""
     return _call("retry_workflow", workflow_id=workflow_id)

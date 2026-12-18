@@ -9,6 +9,7 @@ from pathlib import Path
 from visionforge.agent.context import gap_summary
 from visionforge.workflows import RefinementPlan
 from visionforge.workflows.policy import validate_plan
+from .planning_context import decision_context
 
 
 class CodexPlanner:
@@ -31,7 +32,8 @@ class CodexPlanner:
                    'max_epochs_per_round': state.config.max_epochs_per_round,
                    'max_mining_candidates': state.config.max_mining_candidates,
                    'max_augmented_images_per_round': state.config.max_augmented_images_per_round,
-                   'num_weak_images': gap['num_weak_images'], 'weak_classes': classes}
+                   'num_weak_images': gap['num_weak_images'], 'weak_classes': classes,
+                   'evidence': decision_context(workflow, state)}
         prompt = ('Produce one object-detection refinement plan as JSON matching the schema. '
                   'Use only the supplied numeric evidence. Pick valid weak class IDs, conservative mining and epoch '
                   'budgets, and appropriate augmentations. Do not invoke tools or read files. '
@@ -85,9 +87,8 @@ def run_with_planner(workflow, workflow_id, planner):
         state = workflow.get(workflow_id)
         if state.stage == 'planning':
             print(f'Workflow {workflow_id}: requesting Codex plan for round {state.round + 1}', flush=True)
-            plan = planner.plan(workflow, state)
-            # CAS and policy checks reject stale or out-of-budget plans.
-            state = workflow.submit_plan(workflow_id, plan, expected_revision=state.revision)
+            from .decisions import plan_and_submit
+            state = plan_and_submit(workflow, state, planner)
             print(f'Workflow {workflow_id}: plan accepted', flush=True)
         if state.stage in ('awaiting_review', 'completed', 'budget_exhausted', 'failed', 'paused'):
             return state

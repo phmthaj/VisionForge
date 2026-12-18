@@ -13,6 +13,10 @@ from pathlib import Path
 from .schemas import Job
 from .store import JobStore, now
 
+class JobCapacityError(ValueError):
+    """Temporary scheduler capacity exhaustion."""
+
+
 ACTIVE = frozenset({"queued", "running", "cancelling", "orphaned"})
 
 
@@ -105,6 +109,9 @@ class JobManager:
         if prep.pool_fraction:
             values['pool_path'] = 'pending_preparation'
         config = WorkflowConfig.model_validate(values)
+        from visionforge.tasks.object_detection.models.schemas import TrainingConfig, EvaluationConfig
+        TrainingConfig.model_validate(config.training)
+        EvaluationConfig.model_validate(config.evaluation)
         objectives = [Objective.model_validate(item).model_dump(mode='json') for item in objectives]
         if not name.strip() or not objectives:
             raise ValueError('Experiment name and KPI objectives are required')
@@ -126,7 +133,7 @@ class JobManager:
         with self.jobs.store.transaction() as db:
             count = db.execute("SELECT count(*) FROM jobs WHERE status IN ('queued','running','cancelling','orphaned')").fetchone()[0]
             if count >= self.max_parallel_jobs:
-                raise ValueError("Background job capacity is exhausted")
+                raise JobCapacityError("Background job capacity is exhausted")
             db.execute("INSERT INTO jobs(id,workflow_id,status,payload) VALUES(?,?,?,?)", (job_id, workflow_id, job.status, job.model_dump_json()))
         try:
             with Path(job.log_path).open("xb", buffering=0) as log:
